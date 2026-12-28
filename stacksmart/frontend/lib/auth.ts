@@ -1,6 +1,7 @@
 'use client'
 
 import { authClient } from './auth-client'
+import { AccountMismatchError, assertTokenIsFor, getAccessToken, getScreenUser } from './auth-token'
 
 export interface AuthResult<T = unknown> {
   data: T | null
@@ -33,6 +34,7 @@ const CODE_BY_MESSAGE: [RegExp, string][] = [
 const UNEXPECTED = 'Something went wrong. Please try again in a moment.'
 
 function describe(error: unknown): { error: string; code: string | null } {
+  if (error instanceof AccountMismatchError) return { error: error.message, code: 'ACCOUNT_MISMATCH' }
   const { status, code, message } = (error ?? {}) as { status?: number; code?: string; message?: string }
   if (code && FRIENDLY[code]) return { error: FRIENDLY[code], code }
   if (status === 429) return { error: 'Too many tries. Wait a minute, then try again.', code: 'RATE_LIMITED' }
@@ -56,8 +58,44 @@ async function run<T>(call: () => Promise<{ data?: T | null; error?: unknown }>)
   }
 }
 
-export const signUp = (input: { email: string; password: string; name: string }) =>
-  run(() => authClient.signUp.email(input))
+// Neon acts on whichever account the cookies hold, so check it is the one on screen.
+async function assertSameUser() {
+  const userId = getScreenUser()
+  const token = await getAccessToken({ forceRefresh: true })
+  if (!token) throw Object.assign(new Error('Your session has ended. Please sign in again.'), { status: 401 })
+  assertTokenIsFor(token, userId)
+}
+
+/**
+ * Create the account and email a code. Anyone can type someone else's address
+ * here, so no password chosen at this point may ever work: the account gets a
+ * random one that nobody sees, and `finishSignUp` sets the real one with the
+ * code. An address that already has an account gets the same answer and also a
+ * code, so its owner can carry on and nobody else learns that it exists.
+ */
+export async function startSignUp(input: { email: string; name: string }): Promise<AuthResult> {
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  const password = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  const created = await run(() => authClient.signUp.email({ ...input, password }))
+  if (created.error) return created
+  return requestPasswordReset(input.email)
+}
+
+/**
+ * Prove the inbox and set the password in one step. Neon then marks the email
+ * confirmed, replaces any earlier password and ends every earlier session.
+ * Confirming the email alone would leave an earlier password working.
+ */
+export async function finishSignUp(input: { email: string; otp: string; password: string; name: string }): Promise<AuthResult> {
+  const { email, otp, password, name } = input
+  const reset = await resetPassword({ email, otp, password })
+  if (reset.error) return reset
+  const signedIn = await signIn({ email, password })
+  if (signedIn.error) return { ...signedIn, code: 'SIGN_IN_FAILED' }
+  // The account may have been started by someone else, under another name.
+  if (name) await run(() => authClient.updateUser({ name }))
+  return signedIn
+}
 
 export const signIn = (input: { email: string; password: string }) =>
   run(() => authClient.signIn.email(input))
@@ -72,13 +110,6 @@ export const signInWithGoogle = () =>
     }),
   )
 
-/** Confirms the emailed code, which also signs the user in. */
-export const verifyEmail = (email: string, otp: string) =>
-  run(() => authClient.emailOtp.verifyEmail({ email, otp }))
-
-export const sendVerificationCode = (email: string) =>
-  run(() => authClient.emailOtp.sendVerificationOtp({ email, type: 'email-verification' }))
-
 export const requestPasswordReset = (email: string) =>
   run(() => authClient.emailOtp.requestPasswordReset({ email }))
 
@@ -87,7 +118,10 @@ export const resetPassword = (input: { email: string; otp: string; password: str
 
 /** Also signs out every other device. */
 export async function changePassword(input: { currentPassword: string; newPassword: string }) {
-  const result = await run(() => authClient.changePassword({ ...input, revokeOtherSessions: true }))
+  const result = await run(async () => {
+    await assertSameUser()
+    return authClient.changePassword({ ...input, revokeOtherSessions: true })
+  })
   // The Neon client words a wrong current password as a failed sign-in.
   if (result.code === 'INVALID_EMAIL_OR_PASSWORD') {
     return { ...result, error: FRIENDLY.INVALID_PASSWORD, code: 'INVALID_PASSWORD' }
@@ -95,39 +129,77 @@ export async function changePassword(input: { currentPassword: string; newPasswo
   return result
 }
 
-export const updateName = (name: string) => run(() => authClient.updateUser({ name }))
+export const updateName = (name: string) =>
+  run(async () => {
+    await assertSameUser()
+    return authClient.updateUser({ name })
+  })
+
+/** How this account can sign in, such as `credential` (a password) and `google`. */
+async function signInMethods(): Promise<{ id: string; providerId: string }[] | null> {
+  const { data, error } = await run(() => authClient.listAccounts())
+  if (error || !Array.isArray(data)) return null
+  return data
+}
 
 /** False for people who only ever used Google, who have no password to change. */
 export async function hasPassword(): Promise<boolean | null> {
-  const { data, error } = await run(() => authClient.listAccounts())
-  if (error || !Array.isArray(data)) return null
-  return data.some((account: { providerId?: string }) => account.providerId === 'credential')
+  return (await signInMethods())?.some((method) => method.providerId === 'credential') ?? null
 }
 
-// The email being verified or reset is passed between pages in session storage,
-// which keeps it out of URLs, browser history and analytics.
-const PENDING_EMAIL_KEY = 'stacksmart-pending-email'
+/**
+ * Call for an account that has never been used. If it has both Google and a
+ * password, someone may have signed up with this address before its owner arrived
+ * through Google, so remove that password and end every other session. The owner
+ * can set a new one with "Forgot password?". Throws if it cannot finish.
+ */
+export async function removeUnprovenPassword(): Promise<void> {
+  const failed = () => new Error('Unable to finish setting up your account. Please try again.')
+  const methods = await signInMethods()
+  if (!methods) throw failed()
+  const password = methods.find((method) => method.providerId === 'credential')
+  if (!password || !methods.some((method) => method.providerId === 'google')) return
+  const removed = await run(async () => {
+    await assertSameUser()
+    // This wants the record's own `id`, not the field that is also named `accountId`.
+    return authClient.unlinkAccount({ accountId: password.id })
+  })
+  if (removed.error) throw failed()
+  const ended = await run(() => authClient.revokeOtherSessions())
+  if (ended.error) throw failed()
+}
 
-export function rememberPendingEmail(email: string) {
+// The email being confirmed or reset is passed between pages in session storage,
+// which keeps it out of URLs, browser history and analytics.
+const PENDING_KEY = 'stacksmart-pending-email'
+
+export interface PendingEmail {
+  email: string
+  /** The name typed at sign-up, or empty. */
+  name: string
+}
+
+export function rememberPendingEmail(email: string, name = '') {
   try {
-    sessionStorage.setItem(PENDING_EMAIL_KEY, email)
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ email, name }))
   } catch {
     // Storage can be blocked; the next page then asks for the email.
   }
 }
 
-export function readPendingEmail(): string {
+export function readPendingEmail(): PendingEmail {
   try {
-    return sessionStorage.getItem(PENDING_EMAIL_KEY) ?? ''
+    const { email, name } = JSON.parse(sessionStorage.getItem(PENDING_KEY) ?? '{}')
+    return { email: email ?? '', name: name ?? '' }
   } catch {
-    return ''
+    return { email: '', name: '' }
   }
 }
 
 export function forgetPendingEmail() {
   try {
-    sessionStorage.removeItem(PENDING_EMAIL_KEY)
+    sessionStorage.removeItem(PENDING_KEY)
   } catch {
-    // Nothing stored.
+    // Nothing was stored.
   }
 }

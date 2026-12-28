@@ -46,7 +46,7 @@ export default function BrokerageLinks() {
         ))}
       </div>
 
-      <p className="text-xs text-text-muted/50 mt-3 text-center">
+      <p className="text-xs text-text-muted mt-3 text-center">
         StackSmart is not affiliated with these platforms. Not financial advice.
       </p>
     </div>

@@ -7,10 +7,10 @@ import { useAuth } from '@/app/context/AuthContext'
 
 /** Sends a signed-in user without a username to choose one, however they signed in. */
 export default function UsernameGate({ children }: { children: React.ReactNode }) {
-  const { user, account, isLoading } = useAuth()
+  const { user, needsSetup, isLoading } = useAuth()
   const pathname = usePathname() ?? '/'
   const router = useRouter()
-  const blocked = !isLoading && Boolean(user && account && !account.username) && needsUsername(pathname)
+  const blocked = !isLoading && Boolean(user && needsSetup) && needsUsername(pathname)
 
   useEffect(() => {
     if (blocked) router.replace('/auth/username')

@@ -151,7 +151,7 @@ export default function Calculator401kPage() {
                 onChange={(e) => setSalary(parseInt(e.target.value))}
                 className="w-full h-2 bg-surface-elevated rounded-lg appearance-none cursor-pointer"
               />
-              <div className="flex justify-between text-xs text-text-muted/70 mt-1">
+              <div className="flex justify-between text-xs text-text-muted mt-1">
                 <span>$30k</span>
                 <span>$200k</span>
               </div>
@@ -171,7 +171,7 @@ export default function Calculator401kPage() {
                 onChange={(e) => setSalaryIncrease(parseFloat(e.target.value))}
                 className="w-full h-2 bg-surface-elevated rounded-lg appearance-none cursor-pointer"
               />
-              <div className="flex justify-between text-xs text-text-muted/70 mt-1">
+              <div className="flex justify-between text-xs text-text-muted mt-1">
                 <span>0%</span>
                 <span>3% (typical)</span>
                 <span>8%</span>
@@ -192,7 +192,7 @@ export default function Calculator401kPage() {
                 onChange={(e) => setContributionPercent(parseInt(e.target.value))}
                 className="w-full h-2 bg-surface-elevated rounded-lg appearance-none cursor-pointer"
               />
-              <div className="flex justify-between text-xs text-text-muted/70 mt-1">
+              <div className="flex justify-between text-xs text-text-muted mt-1">
                 <span>1%</span>
                 <span>22% (IRS limit)</span>
               </div>
@@ -212,7 +212,7 @@ export default function Calculator401kPage() {
                 onChange={(e) => setEmployerMatchPercent(parseInt(e.target.value))}
                 className="w-full h-2 bg-surface-elevated rounded-lg appearance-none cursor-pointer"
               />
-              <div className="flex justify-between text-xs text-text-muted/70 mt-1">
+              <div className="flex justify-between text-xs text-text-muted mt-1">
                 <span>0%</span>
                 <span>50% (common)</span>
                 <span>100%</span>
@@ -233,7 +233,7 @@ export default function Calculator401kPage() {
                 onChange={(e) => setEmployerMatchCap(parseInt(e.target.value))}
                 className="w-full h-2 bg-surface-elevated rounded-lg appearance-none cursor-pointer"
               />
-              <div className="flex justify-between text-xs text-text-muted/70 mt-1">
+              <div className="flex justify-between text-xs text-text-muted mt-1">
                 <span>0%</span>
                 <span>3-6% (common)</span>
                 <span>10%</span>
@@ -253,7 +253,7 @@ export default function Calculator401kPage() {
                 onChange={(e) => setYearsToRetirement(parseInt(e.target.value))}
                 className="w-full h-2 bg-surface-elevated rounded-lg appearance-none cursor-pointer"
               />
-              <div className="flex justify-between text-xs text-text-muted/70 mt-1">
+              <div className="flex justify-between text-xs text-text-muted mt-1">
                 <span>5 years</span>
                 <span>45 years</span>
               </div>
@@ -273,7 +273,7 @@ export default function Calculator401kPage() {
                 onChange={(e) => setExpectedReturn(parseFloat(e.target.value))}
                 className="w-full h-2 bg-surface-elevated rounded-lg appearance-none cursor-pointer"
               />
-              <div className="flex justify-between text-xs text-text-muted/70 mt-1">
+              <div className="flex justify-between text-xs text-text-muted mt-1">
                 <span>4% (conservative)</span>
                 <span>7% (balanced)</span>
                 <span>10% (aggressive)</span>

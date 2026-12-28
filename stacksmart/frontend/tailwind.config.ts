@@ -32,7 +32,8 @@ const config: Config = {
         destructive: '#EF4444',
         'text-primary': '#F0F4F8',
         'text-secondary': '#8B9DC3',
-        'text-muted': '#5A6A85',
+        // At least 4.5:1 on every surface colour above.
+        'text-muted': '#8393B0',
       },
       fontFamily: {
         sans: ['DM Sans', 'system-ui', 'sans-serif'],

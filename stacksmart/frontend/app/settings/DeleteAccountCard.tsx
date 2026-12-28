@@ -25,11 +25,11 @@ export default function DeleteAccountCard() {
   }
 
   const handleDelete = async () => {
-    if (!matches || isDeleting) return
+    if (!user || !matches || isDeleting) return
     setIsDeleting(true)
     setError(null)
     try {
-      await deleteAccount()
+      await deleteAccount(user.id)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Your account was not deleted. Please try again.')
       setIsDeleting(false)

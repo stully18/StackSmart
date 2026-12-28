@@ -9,7 +9,7 @@ import type {
   PersonalizedPlanGenerationStatus,
   SavedPlan,
 } from '@/types';
-import { getAccessToken } from './auth-token';
+import { accountMismatch, assertTokenIsFor, getAccessToken, getScreenUser } from './auth-token';
 
 const configuredApiBaseUrl = process.env.NEXT_PUBLIC_API_URL;
 if (!configuredApiBaseUrl) {
@@ -85,12 +85,15 @@ interface ApiFetchOptions {
   timeoutMessage?: string;
   /** Let the request finish even if the page is closed or changed. */
   keepalive?: boolean;
+  /** Whose request this is. Defaults to the user on screen when it starts. */
+  userId?: string | null;
 }
 
 /**
  * Call a signed-in API route. Sends a current token, and if the API rejects it,
  * fetches one new token and tries once more. A 401 means the request was not
- * carried out, so the retry is safe for every method.
+ * carried out, so the retry is safe for every method. Nothing is sent when the
+ * browser is now signed in as someone other than the user on screen.
  */
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
   const {
@@ -100,6 +103,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     timeoutMs = DEFAULT_TIMEOUT_MS,
     timeoutMessage = 'That took too long. Please try again shortly.',
     keepalive,
+    userId = getScreenUser(),
   } = options;
 
   const send = async (token: string): Promise<Response> => {
@@ -126,11 +130,13 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
 
   const token = await getAccessToken();
   if (!token) throw sessionEnded();
+  assertTokenIsFor(token, userId);
 
   let response = await send(token);
   if (response.status === 401) {
     const fresh = await getAccessToken({ forceRefresh: true });
     if (!fresh) throw sessionEnded();
+    assertTokenIsFor(fresh, userId);
     response = await send(fresh);
     if (response.status === 401) throw sessionEnded();
   }
@@ -149,20 +155,30 @@ export const fetchMe = () => apiFetch<AccountInfo>('/api/me');
 export const saveUsername = (username: string) =>
   apiFetch<AccountInfo>('/api/me/username', { method: 'PUT', body: { username } });
 
-export const deleteAccount = () =>
-  apiFetch<{ deleted: boolean }>('/api/me', {
-    method: 'DELETE',
-    fallback: 'Your account was not deleted. Please try again.',
-  });
+/** Names the account on screen, so the API can refuse if the sign-in is for another one. */
+export async function deleteAccount(userId: string): Promise<void> {
+  try {
+    await apiFetch('/api/me', {
+      method: 'DELETE',
+      body: { user_id: userId },
+      userId,
+      fallback: 'Your account was not deleted. Please try again.',
+    });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) throw accountMismatch();
+    throw error;
+  }
+}
 
 // ---- Financial profile ----
 
-export const fetchProfile = () => apiFetch<FinancialProfile>('/api/profile');
+export const fetchProfile = (userId?: string) => apiFetch<FinancialProfile>('/api/profile', { userId });
 
 /** Replaces the whole profile. Always send all six fields; null means unanswered. */
-export const putProfile = (profile: FinancialProfile) =>
+export const putProfile = (profile: FinancialProfile, userId?: string) =>
   apiFetch<FinancialProfile>('/api/profile', {
     method: 'PUT',
+    userId,
     body: {
       monthly_budget: profile.monthly_budget ?? null,
       current_savings: profile.current_savings ?? null,

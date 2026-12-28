@@ -31,7 +31,7 @@ export function FinancialProvider({ children }: { children: ReactNode }) {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const next = await fetchProfile();
+      const next = await fetchProfile(userId);
       if (currentUser.current === userId) setProfile(next);
     } catch (error) {
       if (currentUser.current === userId) {
@@ -58,8 +58,10 @@ export function FinancialProvider({ children }: { children: ReactNode }) {
   const saveProfile = useCallback(async (changes: Partial<FinancialProfile>) => {
     // The API replaces the whole profile, so start from what is stored now
     // rather than from a copy that another tab may have changed.
-    const latest = await fetchProfile();
-    const next = await putProfile({ ...latest, ...changes });
+    // Both steps name the user, so a switch in between stops the save.
+    if (!userId) throw new Error('Please sign in to save this.');
+    const latest = await fetchProfile(userId);
+    const next = await putProfile({ ...latest, ...changes }, userId);
     if (currentUser.current === userId) {
       setProfile(next);
       setLoadError(null);

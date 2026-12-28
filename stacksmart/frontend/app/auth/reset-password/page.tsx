@@ -17,7 +17,7 @@ export default function ResetPasswordPage() {
   const router = useRouter()
 
   useEffect(() => {
-    const pending = readPendingEmail()
+    const pending = readPendingEmail().email
     setEmail(pending)
     setKnowsEmail(Boolean(pending))
   }, [])

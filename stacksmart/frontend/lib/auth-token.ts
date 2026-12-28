@@ -7,14 +7,57 @@ let cached: { token: string; expiresAt: number } | null = null
 let pending: Promise<string | null> | null = null
 let generation = 0
 
-export function tokenExpiry(token: string): number {
+function claims(token: string): { exp?: unknown; sub?: unknown } {
   try {
-    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
-    const { exp } = JSON.parse(atob(payload))
-    return typeof exp === 'number' ? exp * 1000 : 0
+    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) ?? {}
   } catch {
-    return 0
+    return {}
   }
+}
+
+export function tokenExpiry(token: string): number {
+  const { exp } = claims(token)
+  return typeof exp === 'number' ? exp * 1000 : 0
+}
+
+// Tabs share one sign-in, so another tab can switch accounts under this one.
+// Remember whose account is on screen, and never act for anyone else.
+let screenUserId: string | null = null
+let onMismatch: () => void = () => {}
+
+export const getScreenUser = () => screenUserId
+
+export function setScreenUser(userId: string | null) {
+  screenUserId = userId
+}
+
+/** What to do when the sign-in no longer matches the screen. Returns an undo. */
+export function onAccountMismatch(handler: () => void): () => void {
+  onMismatch = handler
+  return () => {
+    if (onMismatch === handler) onMismatch = () => {}
+  }
+}
+
+export class AccountMismatchError extends Error {
+  constructor() {
+    super('You are now signed in to a different account in this browser, so nothing was changed.')
+    // The TypeScript target is ES5, which otherwise loses the subclass.
+    Object.setPrototypeOf(this, AccountMismatchError.prototype)
+    this.name = 'AccountMismatchError'
+  }
+}
+
+/** Drop the token, reload the session, and return the error to throw. */
+export function accountMismatch(): AccountMismatchError {
+  clearAccessToken()
+  onMismatch()
+  return new AccountMismatchError()
+}
+
+/** Throws unless the token, the screen and the user who started the action all agree. */
+export function assertTokenIsFor(token: string, userId: string | null) {
+  if (!userId || userId !== screenUserId || claims(token).sub !== userId) throw accountMismatch()
 }
 
 /** Forget the token. Call whenever the signed-in account may have changed. */

@@ -6,7 +6,7 @@ import { AuthProvider } from './context/AuthContext'
 import Navigation from './components/Navigation'
 import UsernameGate from './components/UsernameGate'
 import MotionPreferences from './components/MotionPreferences'
-import { Analytics } from '@vercel/analytics/react'
+import ConsentedAnalytics from './components/ConsentedAnalytics'
 import dynamic from 'next/dynamic'
 
 const CookieBanner = dynamic(() => import('./components/CookieBanner'), {
@@ -55,7 +55,7 @@ export default function RootLayout({
             <MotionPreferences>
               <Navigation />
               <UsernameGate>{children}</UsernameGate>
-              <Analytics />
+              <ConsentedAnalytics />
               <CookieBanner />
             </MotionPreferences>
           </FinancialProvider>

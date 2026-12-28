@@ -30,7 +30,7 @@ export default function DashboardPreview() {
               <div className="w-3 h-3 rounded-full bg-red-500/80" />
               <div className="w-3 h-3 rounded-full bg-yellow-500/80" />
               <div className="w-3 h-3 rounded-full bg-green-500/80" />
-              <span className="ml-2 text-xs text-text-muted/50 font-mono">stacksmart.dev/tools/debt-optimizer</span>
+              <span className="ml-2 text-xs text-text-muted font-mono">stacksmart.dev/tools/debt-optimizer</span>
             </div>
 
             {/* Simulated tool result */}
@@ -75,7 +75,7 @@ export default function DashboardPreview() {
                   </div>
                   <div className="mt-2 flex gap-1">
                     <span className="text-xs text-text-muted">→ $200 invest</span>
-                    <span className="text-xs text-text-muted/50">+</span>
+                    <span className="text-xs text-text-muted">+</span>
                     <span className="text-xs text-text-muted">$200 debt</span>
                   </div>
                 </div>

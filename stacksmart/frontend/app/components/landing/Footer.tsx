@@ -73,7 +73,7 @@ export default function Footer() {
               GitHub
             </Link>
           </div>
-          <p className="text-text-muted/70 text-xs text-center md:text-right">
+          <p className="text-text-muted text-xs text-center md:text-right">
             Not financial advice. Consult a professional for personalized guidance.
           </p>
         </div>

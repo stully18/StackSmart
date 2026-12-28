@@ -53,6 +53,24 @@ export function saveState(draft: LoanDraft): SaveState {
   return matchesSaved(draft) ? 'saved' : 'unsaved';
 }
 
+/** Names the first loan the optimizer cannot use, or null when all are ready. */
+export function optimizerProblem(loans: Loan[]): string | null {
+  for (let index = 0; index < loans.length; index += 1) {
+    const loan = loans[index];
+    const name = loan.loan_name.trim() || `Loan ${index + 1}`;
+    const problem = loanProblem(loan);
+    if (problem) return `${name}: ${problem}`;
+    const missing = [
+      loan.principal === 0 ? 'an amount owed' : null,
+      loan.minimum_payment === 0 ? 'a monthly payment' : null,
+    ].filter(Boolean);
+    if (missing.length > 0) {
+      return `${name} needs ${missing.join(' and ')} above $0. Fill it in, or remove that loan.`;
+    }
+  }
+  return null;
+}
+
 /** A message when the loan cannot be saved as typed, otherwise null. */
 export function loanProblem(loan: Loan): string | null {
   const amounts = [loan.principal, loan.minimum_payment];

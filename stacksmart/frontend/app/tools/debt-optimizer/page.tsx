@@ -12,6 +12,7 @@ import { useAuth } from '../../context/AuthContext';
 import BetaNotice from '@/app/components/BetaNotice';
 import FeedbackPanel from '@/app/components/FeedbackPanel';
 import { getApiBaseUrl, getApiErrorMessage } from '@/lib/api';
+import { optimizerProblem } from '@/lib/loan-drafts';
 import LoanCard from './LoanCard';
 import { useLoanDrafts } from './useLoanDrafts';
 
@@ -85,6 +86,12 @@ export default function DebtOptimizerPage() {
   const handleOptimize = async () => {
     if (loans.length === 0) {
       setError('Please add at least one loan');
+      return;
+    }
+
+    const problem = optimizerProblem(loans);
+    if (problem) {
+      setError(problem);
       return;
     }
 
@@ -238,7 +245,7 @@ export default function DebtOptimizerPage() {
                     <span className="text-primary">~{vooData.five_year_avg_return.toFixed(0)}%/yr</span>
                   </div>
                 </div>
-                <div className="text-xs text-text-muted/70">
+                <div className="text-xs text-text-muted">
                   Source: {vooData.data_source}
                 </div>
               </div>
@@ -326,7 +333,7 @@ export default function DebtOptimizerPage() {
                 className="w-full bg-surface border border-border-subtle rounded-lg px-3 py-2 text-text-primary focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
                 placeholder="100"
               />
-              <p className="text-xs text-text-muted/70 mt-1">Extra money you have each month after paying all minimums and expenses</p>
+              <p className="text-xs text-text-muted mt-1">Extra money you have each month after paying all minimums and expenses</p>
               <p role="status" className={`min-h-5 text-xs mt-1 ${budgetStatus === 'error' ? 'text-red-400' : 'text-text-secondary'}`}>
                 {budgetStatus === 'saving' && 'Saving to your profile...'}
                 {budgetStatus === 'saved' && 'Saved to your profile'}

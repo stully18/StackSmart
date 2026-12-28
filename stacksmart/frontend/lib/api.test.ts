@@ -1,7 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// Only the token itself is faked; the check on whose it is stays real.
 const { getAccessToken } = vi.hoisted(() => ({ getAccessToken: vi.fn() }));
-vi.mock('@/lib/auth-token', () => ({ getAccessToken }));
+vi.mock('@/lib/auth-client', () => ({ authClient: {} }));
+vi.mock('@/lib/auth-token', async (original) => ({ ...(await original<typeof import('@/lib/auth-token')>()), getAccessToken }));
+
+const tokenFor = (sub: string, mark = '') => `x${mark}.${btoa(JSON.stringify({ sub }))}.y`;
 
 // NEXT_PUBLIC_API_URL is provided via vitest.config.ts `test.env` so that
 // lib/api.ts (which reads it at import time) does not throw on import.
@@ -14,7 +18,9 @@ import {
   putProfile,
   generatePersonalizedPlan,
   getApiErrorMessage,
+  deleteAccount,
 } from '@/lib/api';
+import { AccountMismatchError, onAccountMismatch, setScreenUser } from '@/lib/auth-token';
 
 // ---- Minimal Response stub that lets us control `.ok` and `.json()` ----------
 function makeResponse(opts: {
@@ -31,7 +37,8 @@ function makeResponse(opts: {
 
 beforeEach(() => {
   getAccessToken.mockReset();
-  getAccessToken.mockResolvedValue('tok-abc');
+  getAccessToken.mockResolvedValue(tokenFor('carol'));
+  setScreenUser('carol');
 });
 
 describe('getApiErrorMessage', () => {
@@ -91,7 +98,7 @@ describe('fetchPlanGenerationStatus', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://api.example.test/api/plan/generate/status');
-    expect(init.headers.Authorization).toBe('Bearer tok-abc');
+    expect(init.headers.Authorization).toBe(`Bearer ${tokenFor('carol')}`);
     expect(init.method ?? 'GET').toBe('GET');
     expect(result).toEqual({ limit: 10, used_count: 0, remaining: 10, used_today: false, generation: null });
   });
@@ -131,7 +138,7 @@ describe('generatePersonalizedPlan', () => {
     expect(url).toBe('https://api.example.test/api/plan/generate');
     expect(init.method).toBe('POST');
     expect(init.headers['Content-Type']).toBe('application/json');
-    expect(init.headers.Authorization).toBe('Bearer tok-abc');
+    expect(init.headers.Authorization).toBe(`Bearer ${tokenFor('carol')}`);
     expect(init.body).toBe(JSON.stringify(payload));
     expect(result).toEqual({ portfolio_name: 'Plan' });
   });
@@ -269,7 +276,7 @@ describe('apiFetch', () => {
   const ok = (body: unknown) => makeResponse({ ok: true, status: 200, body });
 
   it('gets one new token after a 401 and repeats the same request', async () => {
-    getAccessToken.mockResolvedValueOnce('old').mockResolvedValueOnce('new');
+    getAccessToken.mockResolvedValueOnce(tokenFor('carol', 'old')).mockResolvedValueOnce(tokenFor('carol', 'new'));
     const fetchMock = vi.fn().mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(ok({ done: true }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -277,7 +284,10 @@ describe('apiFetch', () => {
 
     expect(getAccessToken).toHaveBeenNthCalledWith(2, { forceRefresh: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual(['Bearer old', 'Bearer new']);
+    expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual([
+      `Bearer ${tokenFor('carol', 'old')}`,
+      `Bearer ${tokenFor('carol', 'new')}`,
+    ]);
     expect(fetchMock.mock.calls[1][1].body).toBe('{"a":1}');
   });
 
@@ -316,5 +326,48 @@ describe('apiFetch', () => {
     const profile = { monthly_budget: 5, current_savings: null, has_emergency_fund: false, risk_level: null, goal_code: null, time_horizon_years: 10 };
     await putProfile({ ...profile, updated_at: '2026-01-01' });
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(profile);
+  });
+});
+
+describe('when another tab has switched accounts', () => {
+  const reload = vi.fn();
+  const fetchMock = vi.fn();
+  let stop = () => {};
+  beforeEach(() => {
+    reload.mockReset();
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    stop = onAccountMismatch(reload);
+  });
+  afterEach(() => stop());
+
+  it('sends nothing and reloads the session', async () => {
+    getAccessToken.mockResolvedValue(tokenFor('dave'));
+    await expect(deleteAccount('carol')).rejects.toBeInstanceOf(AccountMismatchError);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the token again before the retry after a 401', async () => {
+    getAccessToken.mockResolvedValueOnce(tokenFor('carol')).mockResolvedValueOnce(tokenFor('dave'));
+    fetchMock.mockResolvedValue(makeResponse({ ok: false, status: 401, body: {} }));
+    await expect(apiFetch('/api/thing', { method: 'DELETE' })).rejects.toBeInstanceOf(AccountMismatchError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing if the screen changes while the token is fetched', async () => {
+    getAccessToken.mockImplementation(async () => {
+      setScreenUser('dave');
+      return tokenFor('dave');
+    });
+    await expect(putProfile({} as never)).rejects.toBeInstanceOf(AccountMismatchError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('names the account to delete, and treats a 409 as a switched account', async () => {
+    fetchMock.mockResolvedValue(makeResponse({ ok: false, status: 409, body: { detail: 'Other account' } }));
+    await expect(deleteAccount('carol')).rejects.toBeInstanceOf(AccountMismatchError);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ user_id: 'carol' });
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 });

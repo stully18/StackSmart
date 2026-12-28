@@ -23,6 +23,7 @@ export default function ChooseUsernamePage() {
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (!account) return // Setup is not finished; the notice offers another try.
     setError(null)
     const wanted = username.trim()
     const problem = usernameProblem(wanted)
@@ -63,7 +64,7 @@ export default function ChooseUsernamePage() {
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <TextField label="Username" id="username" autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={20}
           placeholder="e.g. sam_1" hint={USERNAME_HINT} error={fieldError}
-          value={username} onChange={(event) => { setUsername(event.target.value); setFieldError(undefined) }} disabled={busy} />
+          value={username} onChange={(event) => { setUsername(event.target.value); setFieldError(undefined) }} disabled={busy || !account} />
         <SubmitButton busy={busy} busyText="Saving...">Continue</SubmitButton>
       </form>
       <p className="mt-6 text-center text-sm text-text-secondary">

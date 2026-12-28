@@ -3,7 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { token } = vi.hoisted(() => ({ token: vi.fn() }));
 vi.mock('@/lib/auth-client', () => ({ authClient: { token } }));
 
-import { clearAccessToken, getAccessToken, tokenExpiry } from '@/lib/auth-token';
+import {
+  AccountMismatchError,
+  assertTokenIsFor,
+  clearAccessToken,
+  getAccessToken,
+  onAccountMismatch,
+  setScreenUser,
+  tokenExpiry,
+} from '@/lib/auth-token';
 
 const NOW = new Date('2026-12-28T12:00:00Z');
 const jwt = (secondsLeft: number, id = 'a') =>
@@ -62,5 +70,43 @@ describe('getAccessToken', () => {
 
   it('treats an unreadable token as already expired', () => {
     expect(tokenExpiry('not-a-jwt')).toBe(0);
+  });
+});
+
+describe('assertTokenIsFor', () => {
+  const tokenFor = (sub: string) => `x.${btoa(JSON.stringify({ exp: NOW.getTime() / 1000 + 900, sub }))}.y`;
+  const reload = vi.fn();
+  let stop = () => {};
+  beforeEach(() => {
+    reload.mockReset();
+    stop = onAccountMismatch(reload);
+    setScreenUser('carol');
+  });
+  afterEach(() => {
+    stop();
+    setScreenUser(null);
+  });
+
+  it('allows a token for the user on screen', () => {
+    expect(() => assertTokenIsFor(tokenFor('carol'), 'carol')).not.toThrow();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the token is for another account', tokenFor('dave'), 'carol'],
+    ['the screen changed after the action began', tokenFor('carol'), 'dave'],
+    ['nobody is on screen', tokenFor('carol'), null],
+    ['the token cannot be read', 'not-a-jwt', 'carol'],
+  ])('refuses and reloads the session when %s', (_reason, value, userId) => {
+    expect(() => assertTokenIsFor(value, userId)).toThrow(AccountMismatchError);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets the wrong token, so the next request asks again', async () => {
+    token.mockResolvedValue(answer(tokenFor('dave')));
+    const wrong = await getAccessToken();
+    expect(() => assertTokenIsFor(wrong!, 'carol')).toThrow();
+    await getAccessToken();
+    expect(token).toHaveBeenCalledTimes(2);
   });
 });

@@ -3,12 +3,13 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { rememberPendingEmail, sendVerificationCode, signIn, signInWithGoogle } from '@/lib/auth'
+import { rememberPendingEmail, requestPasswordReset, signIn, signInWithGoogle } from '@/lib/auth'
 import { useAuth } from '@/app/context/AuthContext'
 import { AuthCard, authLinkClass, GoogleButton, Notice, SubmitButton, TextField } from '@/components/auth/AuthUI'
 
 const NOTICES: Record<string, string> = {
   'password-reset': 'Password updated. Sign in with your new password.',
+  'account-ready': 'Your account is ready. Sign in with your new password.',
   'account-deleted': 'Your account and its data have been deleted.',
 }
 
@@ -33,7 +34,7 @@ export default function LoginForm() {
     if (message) setNotice(message)
     const code = params.get('error')
     if (code === 'account_not_linked') {
-      setError('That email already has a password. Sign in with it below.')
+      setError('That email already has an account with a password. Sign in below, or use "Forgot password?" to set a new one.')
     } else if (code) {
       setError('Google sign-in did not finish. Please try again.')
     }
@@ -53,8 +54,9 @@ export default function LoginForm() {
     const address = email.trim()
     const result = await signIn({ email: address, password })
     if (result.code === 'EMAIL_NOT_VERIFIED') {
+      // Knowing the password is not enough: whoever has the inbox sets it.
       rememberPendingEmail(address)
-      await sendVerificationCode(address)
+      await requestPasswordReset(address)
       router.push('/auth/verify')
       return
     }

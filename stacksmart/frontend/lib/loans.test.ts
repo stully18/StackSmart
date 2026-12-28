@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/auth-token', () => ({ getAccessToken: vi.fn().mockResolvedValue('tok') }));
+vi.mock('@/lib/auth-token', () => ({
+  getAccessToken: vi.fn().mockResolvedValue('tok'),
+  getScreenUser: () => 'carol',
+  assertTokenIsFor: () => {},
+}));
 
 import { deleteLoan, fetchLoans, loanToPayload, recordToLoan, saveLoan } from '@/lib/loans';
-import { draftFromRecord, loanProblem, newDraft, saveState } from '@/lib/loan-drafts';
+import { draftFromRecord, loanProblem, newDraft, optimizerProblem, saveState } from '@/lib/loan-drafts';
 import type { Loan, LoanRecord } from '@/types';
 
 const record: LoanRecord = {
@@ -87,5 +91,24 @@ describe('save state', () => {
     expect(loanProblem(loan)).toBeNull();
     expect(loanProblem({ ...loan, principal: -1 })).toMatch(/negative/);
     expect(loanProblem({ ...loan, interest_rate: 101 })).toMatch(/between 0 and 100/);
+  });
+});
+
+describe('optimizerProblem', () => {
+  it('accepts loans with a balance and a payment', () => {
+    expect(optimizerProblem([loan])).toBeNull();
+  });
+
+  it('names the loan and what it is missing', () => {
+    expect(optimizerProblem([loan, { ...loan, loan_name: 'Car', principal: 0 }])).toBe(
+      'Car needs an amount owed above $0. Fill it in, or remove that loan.',
+    );
+    expect(optimizerProblem([{ ...loan, loan_name: ' ', principal: 0, minimum_payment: 0 }])).toBe(
+      'Loan 1 needs an amount owed and a monthly payment above $0. Fill it in, or remove that loan.',
+    );
+  });
+
+  it('names a loan with an impossible number', () => {
+    expect(optimizerProblem([{ ...loan, interest_rate: 101 }])).toBe('Card: Interest rate must be between 0 and 100.');
   });
 });

@@ -10,6 +10,8 @@ export default defineConfig({
       '@': path.resolve(__dirname, '.'),
     },
   },
+  // Next compiles JSX itself, so tsconfig leaves it alone; tests need it compiled.
+  esbuild: { jsx: 'automatic' },
   test: {
     environment: 'node',
     // Required by lib/api.ts, which throws at import time if this is unset.

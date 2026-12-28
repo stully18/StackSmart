@@ -148,7 +148,7 @@ export default function RothIRAPage() {
                 onChange={(e) => setAnnualContribution(parseInt(e.target.value))}
                 className="w-full h-2 bg-surface-elevated rounded-lg appearance-none cursor-pointer"
               />
-              <div className="text-xs text-text-muted/70 mt-1">Max contribution: $7,500/year (2026 limit)</div>
+              <div className="text-xs text-text-muted mt-1">Max contribution: $7,500/year (2026 limit)</div>
             </div>
 
             <div>
@@ -178,7 +178,7 @@ export default function RothIRAPage() {
                 onChange={(e) => setExpectedReturn(parseFloat(e.target.value))}
                 className="w-full h-2 bg-surface-elevated rounded-lg appearance-none cursor-pointer"
               />
-              <div className="text-xs text-text-muted/70 mt-1">S&P 500 historical average: ~10%</div>
+              <div className="text-xs text-text-muted mt-1">S&P 500 historical average: ~10%</div>
             </div>
           </div>
 
@@ -214,7 +214,7 @@ export default function RothIRAPage() {
                 <span className="text-text-secondary">Tax Savings (vs taxable account):</span>
                 <span className="text-2xl font-semibold text-warning">${taxSavings.toLocaleString()}</span>
               </div>
-              <p className="text-sm text-text-muted/70 mt-2">
+              <p className="text-sm text-text-muted mt-2">
                 This is money you'd pay to the IRS if this was a regular brokerage account. With a Roth IRA, you keep it all.
               </p>
             </div>

@@ -93,7 +93,7 @@ export default function FeedbackPanel({ source }: FeedbackPanelProps) {
               rows={3}
               maxLength={2000}
               placeholder="Optional. Example: I was deciding whether to pay off a 7% loan or increase my 401(k)."
-              className="w-full resize-none rounded-lg border border-border bg-surface-elevated/60 px-3 py-2 text-sm text-text-primary placeholder-text-muted/70 focus:border-primary focus:ring-1 focus:ring-primary/20"
+              className="w-full resize-none rounded-lg border border-border bg-surface-elevated/60 px-3 py-2 text-sm text-text-primary placeholder-text-muted focus:border-primary focus:ring-1 focus:ring-primary/20"
             />
           )}
           <button

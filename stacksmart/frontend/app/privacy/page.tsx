@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import AnalyticsChoice from '@/app/components/AnalyticsChoice'
 
 export const metadata: Metadata = {
   title: 'Privacy Policy — StackSmart',
@@ -26,11 +27,12 @@ export default function PrivacyPage() {
             <h2 className="font-semibold text-xl text-text-primary mb-3">1. What We Collect</h2>
             <ul className="list-disc pl-5 space-y-2">
               <li><strong className="text-text-primary">Account</strong>: your name, email address and username. If you sign up with a password, only a scrambled (hashed) form of it is stored. If you use Google, Google shares your name, email address and profile picture.</li>
-              <li><strong className="text-text-primary">Loans</strong>: the loans you choose to save. A loan stays in your browser until you press Save.</li>
+              <li><strong className="text-text-primary">Loans</strong>: a loan is saved to your account only when you press Save. When you run the Debt Optimizer, every loan on the page, saved or not, is sent to our server with your monthly spare cash to work out the result. That copy is not kept.</li>
               <li><strong className="text-text-primary">Financial profile</strong>: your monthly spare cash, savings, emergency fund, risk level, goal and time horizon, if you choose to enter them. A monthly spare cash amount you type into the Debt Optimizer is saved to your profile automatically.</li>
-              <li><strong className="text-text-primary">Investment plans</strong>: every plan you generate, including the monthly amount, risk level, goal text and suggested funds.</li>
+              <li><strong className="text-text-primary">Investment plans</strong>: every plan you generate, including the monthly amount, risk level, goal text and suggested funds. If a plan fails, we erase the goal text and keep only the amount, risk level and reason it failed.</li>
               <li><strong className="text-text-primary">Feedback</strong>: the reaction you pick, linked to your account. Written notes are optional and are sent without your name or email.</li>
               <li><strong className="text-text-primary">Usage</strong>: actions such as signing in, saving a loan or generating a plan, with the time. We do not record your numbers with them.</li>
+              <li><strong className="text-text-primary">Page visits</strong>: only if you accept analytics, the pages you open, the site you came from, your country and your device type. Nothing is collected if you decline.</li>
               <li><strong className="text-text-primary">Sign-in security</strong>: your IP address and browser type while you are signed in, to protect your account.</li>
             </ul>
             <p className="mt-3">
@@ -73,7 +75,7 @@ export default function PrivacyPage() {
             <p>StackSmart uses the following third-party services:</p>
             <ul className="list-disc pl-5 space-y-2 mt-3">
               <li><strong className="text-text-primary">Neon</strong>: sign-in, account emails and database</li>
-              <li><strong className="text-text-primary">Vercel</strong>: website hosting and page-visit analytics</li>
+              <li><strong className="text-text-primary">Vercel</strong>: website hosting, and page-visit analytics if you accept them</li>
               <li><strong className="text-text-primary">Railway</strong>: hosting for the StackSmart API</li>
               <li><strong className="text-text-primary">Google</strong>: sign-in, only if you choose it</li>
               <li><strong className="text-text-primary">OpenRouter</strong>: AI investment plans, as described above</li>
@@ -90,6 +92,7 @@ export default function PrivacyPage() {
               loans, plans and feedback reactions. Usage records stay, with no link to you, so our totals
               remain correct.
             </p>
+            <AnalyticsChoice />
           </section>
 
           <section>

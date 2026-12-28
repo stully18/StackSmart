@@ -1,72 +1,41 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { setAnalyticsConsent, useAnalyticsConsent } from '@/lib/analytics-consent'
 
-const COOKIE_CONSENT_KEY = 'stacksmart-cookie-consent'
-
+/**
+ * Sticky, not fixed: it takes up its own space at the end of the page, so every
+ * control above it can be scrolled clear. Menus and dialogs open over it.
+ */
 export default function CookieBanner() {
-  const [hasConsent, setHasConsent] = useState(true)
-  const [isVisible, setIsVisible] = useState(false)
-
-  useEffect(() => {
-    const consent = localStorage.getItem(COOKIE_CONSENT_KEY)
-
-    if (consent) {
-      setHasConsent(true)
-      return
-    }
-
-    setHasConsent(false)
-    const timer = window.setTimeout(() => setIsVisible(true), 10)
-
-    return () => window.clearTimeout(timer)
-  }, [])
-
-  const handleAccept = () => {
-    localStorage.setItem(COOKIE_CONSENT_KEY, 'true')
-    setHasConsent(true)
-  }
-
-  const handleDecline = () => {
-    localStorage.setItem(COOKIE_CONSENT_KEY, 'false')
-    setHasConsent(true)
-  }
-
-  if (hasConsent) {
-    return null
-  }
+  if (useAnalyticsConsent() !== null) return null
 
   return (
-    <div
-      className={`fixed bottom-0 left-0 right-0 z-50 border-t border-border-subtle bg-surface transition-transform transition-opacity duration-300 ease-out ${
-        isVisible ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0'
-      }`}
+    <section
+      aria-label="Analytics choice"
+      data-cookie-banner
+      className="sticky bottom-0 z-30 animate-fade-in-up border-t border-border-subtle bg-surface motion-reduce:animate-none"
     >
-      <div className="mx-auto flex w-full max-w-4xl flex-col items-center gap-3 px-6 py-4 text-center sm:flex-row sm:justify-between sm:text-left">
-        <p className="text-sm text-text-muted sm:max-w-[78%]">
-          We use analytics to improve StackSmart. No personal data is sold.{' '}
-          <Link href="/privacy" className="text-text-secondary hover:text-primary">
+      <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3 px-4 py-2 sm:px-6 sm:py-4">
+        <p className="text-xs leading-snug text-text-secondary sm:text-sm">
+          Allow page-visit analytics?{' '}
+          <Link href="/privacy" className="whitespace-nowrap underline hover:text-text-primary">
             Privacy Policy
           </Link>
         </p>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            onClick={handleDecline}
-            className="px-5 py-2 text-sm font-medium text-text-muted hover:text-text-secondary border border-border-subtle rounded-lg transition-colors"
+            onClick={() => setAnalyticsConsent('declined')}
+            className="min-h-11 rounded-lg border border-border px-3 text-sm font-medium text-text-secondary transition-colors hover:text-text-primary sm:px-5"
           >
             Decline
           </button>
-          <button
-            type="button"
-            onClick={handleAccept}
-            className="btn-gradient px-5 py-2 text-sm font-semibold"
-          >
-            Got it
+          <button type="button" onClick={() => setAnalyticsConsent('accepted')} className="btn-gradient min-h-11 px-3 text-sm font-semibold sm:px-5">
+            Accept
           </button>
         </div>
       </div>
-    </div>
+    </section>
   )
 }
