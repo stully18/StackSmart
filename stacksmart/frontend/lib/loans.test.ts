@@ -108,6 +108,13 @@ describe('optimizerProblem', () => {
     );
   });
 
+  it('explains the 50-loan limit', () => {
+    expect(optimizerProblem(Array(50).fill(loan))).toBeNull();
+    expect(optimizerProblem(Array(51).fill(loan))).toBe(
+      'The optimizer can compare up to 50 loans at once. You have 51.',
+    );
+  });
+
   it('names a loan with an impossible number', () => {
     expect(optimizerProblem([{ ...loan, interest_rate: 101 }])).toBe('Card: Interest rate must be between 0 and 100.');
   });

@@ -53,8 +53,14 @@ export function saveState(draft: LoanDraft): SaveState {
   return matchesSaved(draft) ? 'saved' : 'unsaved';
 }
 
+/** The API accepts at most this many loans in one calculation. */
+const MAX_OPTIMIZER_LOANS = 50;
+
 /** Names the first loan the optimizer cannot use, or null when all are ready. */
 export function optimizerProblem(loans: Loan[]): string | null {
+  if (loans.length > MAX_OPTIMIZER_LOANS) {
+    return `The optimizer can compare up to ${MAX_OPTIMIZER_LOANS} loans at once. You have ${loans.length}.`;
+  }
   for (let index = 0; index < loans.length; index += 1) {
     const loan = loans[index];
     const name = loan.loan_name.trim() || `Loan ${index + 1}`;
