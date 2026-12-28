@@ -1,5 +1,7 @@
 # AI database security and scaling review
 
+> **History:** written before the move from Supabase to Neon and the removal of Plaid. See [Database schema](DATABASE-SCHEMA.md) for the current design.
+
 ## Changes in this task
 
 `005_unlimited_ai_plan_generations.sql` removes the daily slot constraints and changes the provider default to OpenRouter. UUID remains the generation identity. The nullable legacy `generation_number` column is retained for rollback compatibility and can be removed in a later migration after old deployments are retired.

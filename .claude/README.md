@@ -19,9 +19,8 @@ This app solves that by comparing:
 - **How-to-Invest Guide**: Step-by-step instructions for executing the investment plan
 - **Clear Recommendations**: Get a definitive answer with confidence scoring
 - **College-Optimized**: Designed for 4-year graduation timelines
-- **Plaid Integration**: Connect real bank accounts for automatic data import
 - **Live Market Data**: Real-time S&P 500 data via Alpha Vantage
-- **User Authentication**: Secure accounts with Supabase (signup, login, profile management)
+- **User Accounts**: Email or Google sign-in with Neon Auth, saved loans, financial profile and plan history
 
 ## Tech Stack
 
@@ -29,14 +28,14 @@ This app solves that by comparing:
 - **FastAPI**: Python web framework for the API
 - **NumPy**: Financial calculations and optimization engine
 - **Pydantic**: Data validation
-- **Supabase**: PostgreSQL database and authentication
+- **Neon**: Postgres database and authentication
 
 ### Frontend
 - **Next.js 14**: React framework with App Router
 - **TypeScript**: Type-safe development
 - **Tailwind CSS**: Modern, dark-mode UI
 - **Chart.js**: Interactive data visualizations
-- **Supabase JS Client**: Authentication and real-time database access
+- **Neon Auth**: Sign-in and sessions
 
 ## Architecture
 
@@ -48,11 +47,12 @@ graph TD
 
     subgraph "Cloud Infrastructure"
         B[Backend: FastAPI, Python, NumPy]
-        C[Database & Auth: Supabase]
+        C[Database & Auth: Neon]
     end
 
     A -- "API Calls (HTTPS)" --> B
-    B -- "Data & Auth Queries (SQL/SDK)" --> C
+    B -- "SQL & token checks" --> C
+    A -- "Sign-in" --> C
 
     style A fill:#000,stroke:#61DAFB,stroke-width:2px,color:#fff
     style B fill:#000,stroke:#009688,stroke-width:2px,color:#fff
@@ -63,10 +63,10 @@ graph TD
 
 ### Prerequisites
 
-- Python 3.9+ (for backend)
-- Node.js 18+ (for frontend)
+- Python 3.12 (for backend)
+- Node.js 20.19+ (for frontend)
 - npm or yarn
-- A Supabase account ([supabase.com](https://supabase.com))
+- A Neon account ([neon.com](https://neon.com))
 
 ### Installation
 
@@ -77,14 +77,14 @@ git clone <repo-url>
 cd StackSmart
 ```
 
-#### 2. Set up Supabase
+#### 2. Set up Neon
 
-See [docs/SUPABASE-SETUP.md](docs/SUPABASE-SETUP.md) for detailed instructions.
+Create the tables with [docs/DATABASE-SCHEMA.md](../docs/DATABASE-SCHEMA.md), then see [docs/ENVIRONMENT-SETUP.md](../docs/ENVIRONMENT-SETUP.md) for the variables.
 
 #### 3. Set up the Backend
 
 ```bash
-cd net-worth-optimizer/backend
+cd stacksmart/backend
 
 # Create a virtual environment
 python -m venv venv
@@ -100,7 +100,7 @@ pip install -r requirements.txt
 
 # Configure environment variables
 cp .env.example .env
-# Edit .env with your Supabase credentials
+# Edit .env with your Neon settings
 
 # Run the FastAPI server
 uvicorn app.main:app --reload
@@ -113,14 +113,14 @@ The backend will start at `http://localhost:8000`
 Open a **new terminal window** (keep the backend running), then:
 
 ```bash
-cd net-worth-optimizer/frontend
+cd stacksmart/frontend
 
 # Install dependencies
 npm install
 
 # Configure environment variables
 cp .env.example .env.local
-# Edit .env.local with your Supabase credentials
+# Edit .env.local with your Neon settings
 
 # Run the development server
 npm run dev
@@ -130,23 +130,23 @@ The frontend will start at `http://localhost:3000`
 
 ## User Accounts & Authentication
 
-StackSmart includes **secure user authentication** powered by Supabase.
+StackSmart includes **secure user authentication** powered by Neon Auth.
 
 ### Authentication Features
 
-- **Sign Up**: Create account with email and password
+- **Sign Up**: Email and password (confirmed with a 6-digit code) or Google, plus a unique username
 - **Sign In**: Secure login with encrypted sessions
-- **Protected Pages**: Dashboard, Settings, and financial data only accessible to authenticated users
-- **Profile Management**: Update full name and password
+- **Protected Pages**: Settings, saved plans and financial data need an account
+- **Account Settings**: Update name, financial profile and password, or delete the account
 - **Session Persistence**: Stay logged in across page refreshes
-- **Security**: JWT tokens, PKCE flow, and RLS database policies
+- **Security**: HTTP-only cookies, short-lived tokens and row-level security
 
 ### Testing Authentication
 
 1. Go to `http://localhost:3000/auth/signup`
 2. Create an account with email and password
 3. Sign in with your credentials
-4. Access protected pages like Dashboard and Settings
+4. Pick a username, then open Settings or My plans
 
 ## Example Scenarios
 
@@ -167,10 +167,8 @@ StackSmart/
 ├── README.md
 ├── docs/
 │   ├── DATABASE-SCHEMA.md
-│   ├── ENVIRONMENT-SETUP.md
-│   ├── SUPABASE-SETUP.md
-│   └── SUPABASE-SQL-EDITOR-GUIDE.md
-└── net-worth-optimizer/
+│   └── ENVIRONMENT-SETUP.md
+└── stacksmart/
     ├── backend/
     │   ├── app/
     │   │   ├── main.py
@@ -178,9 +176,10 @@ StackSmart/
     │   │   ├── models/schemas.py
     │   │   └── services/
     │   │       ├── optimization_engine.py
-    │   │       └── user_service.py
+    │   │       ├── account_service.py
+    │   │       └── db.py
     │   ├── migrations/
-    │   │   └── 001_create_schema.sql
+    │   │   └── neon/
     │   └── requirements.txt
     └── frontend/
         ├── app/
@@ -196,7 +195,7 @@ StackSmart/
         ├── lib/
         │   ├── api.ts
         │   ├── auth.ts
-        │   └── supabase.ts
+        │   └── auth-client.ts
         ├── middleware.ts
         └── types/index.ts
 ```
@@ -244,14 +243,8 @@ Response:
 
 | Topic | File |
 |-------|------|
-| Supabase setup | [docs/SUPABASE-SETUP.md](docs/SUPABASE-SETUP.md) |
-| Environment variables | [docs/ENVIRONMENT-SETUP.md](docs/ENVIRONMENT-SETUP.md) |
-| Database schema | [docs/DATABASE-SCHEMA.md](docs/DATABASE-SCHEMA.md) |
-| SQL editor guide | [docs/SUPABASE-SQL-EDITOR-GUIDE.md](docs/SUPABASE-SQL-EDITOR-GUIDE.md) |
-| Plaid integration | [net-worth-optimizer/COMPLETE-PLAID-GUIDE.md](net-worth-optimizer/COMPLETE-PLAID-GUIDE.md) |
-| Platform guide | [net-worth-optimizer/COMPLETE-PLATFORM-GUIDE.md](net-worth-optimizer/COMPLETE-PLATFORM-GUIDE.md) |
-| Auth architecture | [net-worth-optimizer/docs/AUTHENTICATION-IMPLEMENTATION-SUMMARY.md](net-worth-optimizer/docs/AUTHENTICATION-IMPLEMENTATION-SUMMARY.md) |
-| Auth testing | [net-worth-optimizer/docs/AUTHENTICATION-TESTING-GUIDE.md](net-worth-optimizer/docs/AUTHENTICATION-TESTING-GUIDE.md) |
+| Environment variables | [docs/ENVIRONMENT-SETUP.md](../docs/ENVIRONMENT-SETUP.md) |
+| Database schema | [docs/DATABASE-SCHEMA.md](../docs/DATABASE-SCHEMA.md) |
 
 ## Future Enhancements
 
@@ -261,12 +254,11 @@ Response:
 - [x] User authentication system
 - [x] Profile management
 - [x] Plan saving and history
-- [x] Plaid bank account integration
 - [x] Live market data
 
 ### Phase 2 (Enhanced Auth)
-- [ ] Social login (Google, GitHub OAuth)
-- [ ] Password reset via email
+- [x] Google sign-in
+- [x] Password reset via email
 - [ ] Two-factor authentication (2FA)
 
 ### Phase 3 (ML Integration)

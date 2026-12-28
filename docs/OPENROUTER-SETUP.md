@@ -34,11 +34,11 @@ The model's tool schema no longer asks for advisor cards or assumptions. Server 
 
 No request is silently routed to another model. Provider failures remain errors rather than AI-labelled rule-based success. Safe correlation references and error categories help trace failures without logging financial inputs, raw model output, or credentials. Provider requests use a 5-second connection and 60-second read timeout. Planning database requests have a 5-second transport timeout without automatic retries. The browser waits up to 120 seconds and never automatically resubmits a generation POST. These transport timeouts are inactivity limits rather than a strict wall-clock deadline.
 
-Generation reads available in-memory ETF quote data without starting a live Yahoo download after the AI response. When no cached quote exists, the result clearly labels prices as illustrative and suppresses synthetic return figures. Expense ratios are static/cached planning assumptions to verify against current fund prospectuses. Current quote refresh remains a separate market-data operation; prices do not determine the server-calculated monthly dollar split.
+The on-screen result uses available in-memory ETF quote data. Saving the plan separately looks up real fund prices, for up to about 6 seconds. When no cached quote exists, the result clearly labels prices as illustrative and suppresses synthetic return figures. Expense ratios are static/cached planning assumptions to verify against current fund prospectuses. Current quote refresh remains a separate market-data operation; prices do not determine the server-calculated monthly dollar split.
 
 ## Database rollout
 
-Apply the new unlimited-generation migration before deploying the updated backend. It removes daily slot constraints while preserving generation history and service-role-only access. Do not deploy code expecting UUID-only tracking against the legacy daily-slot schema. See [AI database review](AI-DATABASE-REVIEW.md) for schema recommendations and rollout verification.
+Generated plans are saved in `plans` and `plan_allocations`, with no daily limit. Apply the Neon migrations before deploying the backend. See [Database schema](DATABASE-SCHEMA.md).
 
 ## Investigation evidence
 

@@ -1,5 +1,7 @@
 # AI integration security and code review
 
+> **History:** written before the move from Supabase to Neon and the removal of Plaid. See [Database schema](DATABASE-SCHEMA.md) for the current design.
+
 ## Review scope
 
 Two implementation agents owned backend/database and frontend work. A separate review agent then inspected the complete implementation diff and surrounding provider, auth, ownership, financial-validation, and database paths. The review used static analysis and focused offline probes. It is not a full application penetration test or certification of the hosted Supabase schema.

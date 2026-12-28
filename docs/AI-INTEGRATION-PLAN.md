@@ -1,5 +1,7 @@
 # OpenRouter AI integration plan
 
+> **History:** written before the move from Supabase to Neon and the removal of Plaid. See [Database schema](DATABASE-SCHEMA.md) for the current design.
+
 Current follow-up: the screen has monthly amount and risk, one optional goal box, and deterministic goal projections. The earlier detailed-context plan below is historical. See [current request and prompt contract](OPENROUTER-SETUP.md#two-input-screen-and-prompt).
 
 ## Intended behavior
