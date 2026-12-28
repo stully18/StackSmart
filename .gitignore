@@ -16,3 +16,4 @@ SECURITY_FIXES.md
 # Local Python venv (created for backend TDD)
 .venv/
 venv/
+.neon
