@@ -1,6 +1,6 @@
 # StackSmart
 
-**Smart financial tools that help you optimize your money.** Connect your real accounts, get data-driven recommendations, and invest with confidence.
+**Smart financial tools that help you optimize your money.** Enter your loans and budget, and get clear recommendations you can act on.
 
 ---
 
@@ -8,7 +8,7 @@
 
 Every month you face the same question: *"Should I pay down my debt or invest this extra cash?"* StackSmart gives you the answer.
 
-It connects to your actual bank and investment accounts, pulls live market data, and runs algorithms to tell you exactly what to do with your money — and why.
+You enter your loans and spare cash, and it compares your options and explains the recommendation. It is free, and it never asks for your bank login.
 
 ---
 
@@ -23,8 +23,8 @@ Managing multiple loans? StackSmart uses the debt avalanche algorithm to priorit
 ### Investment Planner
 Get a personalized ETF portfolio built around your time horizon and risk tolerance — with specific ticker allocations and step-by-step instructions for executing your plan.
 
-### Bank Integration
-Connect real checking, savings, investment, and loan accounts. Your financial data populates automatically — no manual entry.
+### Saved Loans and Plans
+Create a free account to save your loans and financial profile, and to look back at the plans you were given.
 
 ---
 
