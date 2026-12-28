@@ -10,8 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@supabase/auth-helpers-nextjs": "^0.7.4",
-    "@supabase/supabase-js": "^2.39.0",
+    "@neon/auth": "0.10.0",
     "@vercel/analytics": "^2.0.1",
     "chart.js": "^4.4.0",
     "framer-motion": "^12.38.0",
@@ -19,8 +18,7 @@
     "next": "^14.2.18",
     "react": "^18.2.0",
     "react-chartjs-2": "^5.2.0",
-    "react-dom": "^18.2.0",
-    "react-plaid-link": "^3.5.2"
+    "react-dom": "^18.2.0"
   },
   "devDependencies": {
     "@types/node": "^20.9.4",
@@ -31,5 +29,10 @@
     "tailwindcss": "^3.3.5",
     "typescript": "^5.3.2",
     "vitest": "^2.1.9"
+  },
+  "overrides": {
+    "@neon/auth": {
+      "next": "$next"
+    }
   }
 }

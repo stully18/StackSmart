@@ -7,13 +7,13 @@ import { ArrowLeft, TrendingUp, TrendingDown, LineChart } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import BetaNotice from '@/app/components/BetaNotice';
 import FeedbackPanel from '@/app/components/FeedbackPanel';
-import { getApiBaseUrl, getApiErrorMessage } from '@/lib/api';
+import { ApiError, apiFetch } from '@/lib/api';
 import FactorBreakdownChart from './FactorBreakdownChart';
 import { StockOfTheDayPick, FACTOR_KEYS, FACTOR_LABELS, FACTOR_DESCRIPTIONS } from './types';
 
 export default function StockOfTheDayPage() {
   const router = useRouter();
-  const { user, session, isLoading: authLoading } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
 
   const [pick, setPick] = useState<StockOfTheDayPick | null>(null);
   const [loading, setLoading] = useState(true);
@@ -25,31 +25,22 @@ export default function StockOfTheDayPage() {
     }
   }, [user, authLoading, router]);
 
+  const userId = user?.id;
   useEffect(() => {
-    if (!session?.access_token) return;
+    if (!userId) return;
 
     const fetchPick = async () => {
       setLoading(true);
       setError(null);
       try {
-        const API_BASE_URL = getApiBaseUrl();
-        const response = await fetch(`${API_BASE_URL}/api/stock-of-the-day`, {
-          headers: {
-            Authorization: `Bearer ${session.access_token}`,
-          },
-        });
-
-        if (response.status === 404) {
+        setPick(await apiFetch<StockOfTheDayPick>('/api/stock-of-the-day', {
+          fallback: "Couldn't load today's pick. Please try again.",
+        }));
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
           setPick(null);
           return;
         }
-
-        if (!response.ok) {
-          throw new Error(await getApiErrorMessage(response, "Couldn't load today's pick. Please try again."));
-        }
-
-        setPick(await response.json());
-      } catch (err) {
         setError(err instanceof Error ? err.message : 'An error occurred');
       } finally {
         setLoading(false);
@@ -57,7 +48,7 @@ export default function StockOfTheDayPage() {
     };
 
     fetchPick();
-  }, [session?.access_token]);
+  }, [userId]);
 
   if (authLoading || !user) {
     return (

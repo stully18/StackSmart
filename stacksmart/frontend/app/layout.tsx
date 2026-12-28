@@ -4,6 +4,7 @@ import './globals.css'
 import { FinancialProvider } from './context/FinancialContext'
 import { AuthProvider } from './context/AuthContext'
 import Navigation from './components/Navigation'
+import UsernameGate from './components/UsernameGate'
 import MotionPreferences from './components/MotionPreferences'
 import { Analytics } from '@vercel/analytics/react'
 import dynamic from 'next/dynamic'
@@ -53,7 +54,7 @@ export default function RootLayout({
           <FinancialProvider>
             <MotionPreferences>
               <Navigation />
-              {children}
+              <UsernameGate>{children}</UsernameGate>
               <Analytics />
               <CookieBanner />
             </MotionPreferences>

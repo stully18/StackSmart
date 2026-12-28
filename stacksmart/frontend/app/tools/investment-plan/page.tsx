@@ -5,7 +5,7 @@ import NumberInput from '@/components/ui/NumberInput';
 import { FormEvent, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Loader2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { generatePersonalizedPlan } from '@/lib/api';
 import { investmentInputs, type InvestmentRisk as Risk } from '@/lib/investment-inputs';
@@ -36,6 +36,7 @@ interface InvestmentOptions {
   savings_recommendation?: { name: string; monthly_amount: number; reason: string; risk_note: string } | null;
   satellite_stock_ideas: SatelliteStockIdea[];
   plan_source: string;
+  plan_id?: string | null;
 }
 
 const riskChoices: { value: Risk; label: string; description: string }[] = [
@@ -47,7 +48,7 @@ const usd = (amount: number) => amount.toLocaleString('en-US', { style: 'currenc
 
 export default function InvestmentPlanPage() {
   const router = useRouter();
-  const { user, session, isLoading: authLoading } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
   const [amount, setAmount] = useState('');
   const [risk, setRisk] = useState<Risk | ''>('');
   const [goal, setGoal] = useState('');
@@ -63,15 +64,11 @@ export default function InvestmentPlanPage() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (loading) return;
-    if (!session?.access_token) {
-      setError('Please sign in again to generate your options.');
-      return;
-    }
     setLoading(true);
     setError(null);
     setPlan(null);
     try {
-      const result = await generatePersonalizedPlan(investmentInputs(amount, risk, goal), session.access_token);
+      const result = await generatePersonalizedPlan<InvestmentOptions>(investmentInputs(amount, risk, goal));
       setPlan(result);
       setGeneratedRisk(risk || null);
     } catch (err) {
@@ -137,6 +134,7 @@ export default function InvestmentPlanPage() {
         {plan && (
           <section aria-label="Your investment options" aria-live="polite" className="mt-9">
             <h2 className="text-2xl font-semibold text-text-primary">Your options</h2>
+            {plan.plan_id && <p className="mt-2 flex items-center gap-2 text-sm text-text-secondary"><CheckCircle2 size={16} className="text-success" aria-hidden /><span>Saved to <Link href="/plans" className="font-medium text-primary hover:text-primary-hover">My plans</Link></span></p>}
             <p className="mt-2 text-text-secondary">{plan.advisor_summary}</p>
             <p className="mt-2 text-xs text-text-secondary">{plan.plan_source === 'ai' ? 'ETF options personalized with AI. Projection math calculated by StackSmart.' : 'Rule-based options. Projection math calculated by StackSmart.'}</p>
             {plan.warnings?.filter(warning => warning.startsWith('Your goal is within three years.')).map(warning => <p key={warning} className="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/5 p-4 text-sm text-amber-200">{warning}</p>)}

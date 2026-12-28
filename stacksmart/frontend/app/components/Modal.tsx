@@ -12,6 +12,9 @@ interface ModalProps {
   cancelText?: string
   isDangerous?: boolean
   isLoading?: boolean
+  loadingText?: string
+  confirmDisabled?: boolean
+  children?: React.ReactNode
 }
 
 export function Modal({
@@ -23,7 +26,10 @@ export function Modal({
   confirmText = 'Confirm',
   cancelText = 'Cancel',
   isDangerous = false,
-  isLoading = false
+  isLoading = false,
+  loadingText = 'Loading...',
+  confirmDisabled = false,
+  children
 }: ModalProps) {
   const titleId = useId()
   const descriptionId = useId()
@@ -85,6 +91,8 @@ export function Modal({
           {description && <p id={descriptionId} className="text-text-secondary text-sm mt-2">{description}</p>}
         </div>
 
+        {children && <div className="px-6 pt-6">{children}</div>}
+
         {/* Footer with Actions */}
         <div className="flex gap-3 p-6">
           <button
@@ -99,14 +107,14 @@ export function Modal({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={isLoading}
+            disabled={isLoading || confirmDisabled}
             className={`flex-1 min-h-11 px-4 py-2 text-sm font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
               isDangerous
                 ? 'bg-red-500 hover:bg-red-600 text-white'
                 : 'bg-primary hover:bg-primary-hover text-background'
             }`}
           >
-            {isLoading ? 'Loading...' : confirmText}
+            {isLoading ? loadingText : confirmText}
           </button>
         </div>
       </div>

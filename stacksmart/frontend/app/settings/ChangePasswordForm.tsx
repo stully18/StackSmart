@@ -1,103 +1,77 @@
 'use client'
 
-import { useState } from 'react'
-import { supabase } from '@/lib/supabase'
+import { useEffect, useState } from 'react'
+import Link from 'next/link'
+import { changePassword, hasPassword } from '@/lib/auth'
+import { authLinkClass, SubmitButton, TextField } from '@/components/auth/AuthUI'
+import { SettingsCard, type Message } from './SettingsCard'
 
 export default function ChangePasswordForm() {
+  const [passwordExists, setPasswordExists] = useState<boolean | null>(null)
+  const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [isLoading, setIsLoading] = useState(false)
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const [message, setMessage] = useState<Message>(null)
 
-  const handleChangePassword = async () => {
-    if (!newPassword || !confirmPassword) {
-      setMessage({ type: 'error', text: 'Please fill in all password fields' })
-      return
+  useEffect(() => {
+    let isMounted = true
+    void hasPassword().then((result) => {
+      if (isMounted) setPasswordExists(result)
+    })
+    return () => {
+      isMounted = false
     }
+  }, [])
 
-    if (newPassword !== confirmPassword) {
-      setMessage({ type: 'error', text: 'Passwords do not match' })
-      return
-    }
-
-    if (newPassword.length < 8) {
-      setMessage({ type: 'error', text: 'Password must be at least 8 characters' })
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const problem =
+      !currentPassword || !newPassword || !confirmPassword ? 'Please fill in all password fields'
+      : newPassword.length < 8 ? 'Password must be at least 8 characters'
+      : newPassword !== confirmPassword ? 'Passwords do not match'
+      : null
+    if (problem) {
+      setMessage({ type: 'error', text: problem })
       return
     }
 
     setIsLoading(true)
-    try {
-      const { error } = await supabase.auth.updateUser({
-        password: newPassword
-      })
-
-      if (error) throw error
-
-      setMessage({ type: 'success', text: 'Password changed successfully' })
+    setMessage(null)
+    const { error } = await changePassword({ currentPassword, newPassword })
+    if (error) {
+      setMessage({ type: 'error', text: error })
+    } else {
+      setMessage({ type: 'success', text: 'Password changed. Other devices have been signed out.' })
+      setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
-    } catch (error) {
-      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Failed to change password' })
-    } finally {
-      setIsLoading(false)
     }
+    setIsLoading(false)
+  }
+
+  if (passwordExists === false) {
+    return (
+      <SettingsCard title="Password">
+        <p className="text-sm text-text-secondary">
+          You sign in with Google, so there is no password on this account. To add one, sign out and use{' '}
+          <Link href="/auth/forgot-password" className={authLinkClass}>reset password</Link>.
+        </p>
+      </SettingsCard>
+    )
   }
 
   return (
-    <div className="bg-surface border border-border-subtle rounded-xl p-8">
-      <h2 className="text-2xl font-semibold tracking-tight text-text-primary mb-6">Change Password</h2>
-
-      {message && (
-        <div className={`mb-4 p-4 rounded-lg border-l-4 ${
-          message.type === 'success'
-            ? 'bg-surface border-success text-success'
-            : 'bg-surface border-destructive text-destructive'
-        }`}>
-          {message.text}
-        </div>
-      )}
-
-      <div className="space-y-4">
-        {/* New Password */}
-        <div>
-          <label className="block text-sm font-medium text-text-secondary mb-2">
-            New Password
-          </label>
-          <input
-            type="password"
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            className="w-full px-4 py-2 bg-surface-elevated/60 border border-border-subtle rounded-lg text-text-primary focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-            placeholder="••••••••"
-            disabled={isLoading}
-          />
-        </div>
-
-        {/* Confirm Password */}
-        <div>
-          <label className="block text-sm font-medium text-text-secondary mb-2">
-            Confirm Password
-          </label>
-          <input
-            type="password"
-            value={confirmPassword}
-            onChange={(e) => setConfirmPassword(e.target.value)}
-            className="w-full px-4 py-2 bg-surface-elevated/60 border border-border-subtle rounded-lg text-text-primary focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-            placeholder="••••••••"
-            disabled={isLoading}
-          />
-        </div>
-
-        {/* Submit Button */}
-        <button
-          onClick={handleChangePassword}
-          aria-busy={isLoading}
-          disabled={isLoading}
-          className="w-full py-2 btn-gradient text-gray-900 font-semibold rounded-lg transition-colors disabled:bg-surface-elevated disabled:text-text-muted disabled:cursor-not-allowed disabled:bg-none mt-6 active:scale-[0.98]"
-        >
-          {isLoading ? 'Updating...' : 'Change Password'}
-        </button>
-      </div>
-    </div>
+    <SettingsCard title="Change password" message={message}>
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        <TextField label="Current Password" type="password" autoComplete="current-password"
+          value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} disabled={isLoading} />
+        <TextField label="New Password" type="password" autoComplete="new-password" hint="At least 8 characters"
+          value={newPassword} onChange={(event) => setNewPassword(event.target.value)} disabled={isLoading} />
+        <TextField label="Confirm Password" type="password" autoComplete="new-password"
+          value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} disabled={isLoading} />
+        <SubmitButton busy={isLoading} busyText="Updating...">Change Password</SubmitButton>
+      </form>
+    </SettingsCard>
   )
 }

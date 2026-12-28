@@ -18,68 +18,85 @@ export default function PrivacyPage() {
         </Link>
 
         <h1 className="font-serif text-4xl tracking-[-0.03em] text-text-primary mb-2">Privacy Policy</h1>
-        <p className="text-text-muted text-sm mb-12">Last updated: April 3, 2026</p>
+        <p className="text-text-muted text-sm mb-12">Last updated: December 28, 2026</p>
 
         <div className="prose prose-invert max-w-none space-y-10 text-text-secondary leading-[1.8]">
 
           <section>
-            <h2 className="font-semibold text-xl text-text-primary mb-3">1. Information We Collect</h2>
-            <p>
-              StackSmart collects information you provide directly, including your email address and password
-              when you create an account. We also collect financial data you enter into our tools — such as
-              loan balances, interest rates, and monthly budgets — to generate your personalized recommendations.
-            </p>
+            <h2 className="font-semibold text-xl text-text-primary mb-3">1. What We Collect</h2>
+            <ul className="list-disc pl-5 space-y-2">
+              <li><strong className="text-text-primary">Account</strong>: your name, email address and username. If you sign up with a password, only a scrambled (hashed) form of it is stored. If you use Google, Google shares your name, email address and profile picture.</li>
+              <li><strong className="text-text-primary">Loans</strong>: the loans you choose to save. A loan stays in your browser until you press Save.</li>
+              <li><strong className="text-text-primary">Financial profile</strong>: your monthly spare cash, savings, emergency fund, risk level, goal and time horizon, if you choose to enter them. A monthly spare cash amount you type into the Debt Optimizer is saved to your profile automatically.</li>
+              <li><strong className="text-text-primary">Investment plans</strong>: every plan you generate, including the monthly amount, risk level, goal text and suggested funds.</li>
+              <li><strong className="text-text-primary">Feedback</strong>: the reaction you pick, linked to your account. Written notes are optional and are sent without your name or email.</li>
+              <li><strong className="text-text-primary">Usage</strong>: actions such as signing in, saving a loan or generating a plan, with the time. We do not record your numbers with them.</li>
+              <li><strong className="text-text-primary">Sign-in security</strong>: your IP address and browser type while you are signed in, to protect your account.</li>
+            </ul>
             <p className="mt-3">
-              This data is processed in real time to produce results and is not stored on our servers beyond
-              your active session unless you explicitly save a plan.
+              We never ask for bank or brokerage logins. Numbers you type into the 401(k) and Roth IRA
+              calculators stay in your browser.
             </p>
           </section>
 
           <section>
             <h2 className="font-semibold text-xl text-text-primary mb-3">2. How We Use Your Information</h2>
             <ul className="list-disc pl-5 space-y-2">
-              <li>To provide and operate the StackSmart financial tools</li>
-              <li>To authenticate your account and maintain your session</li>
-              <li>To improve the accuracy and performance of our optimization algorithms</li>
-              <li>To send transactional emails (e.g., password reset)</li>
+              <li>To run the tools and show your saved loans, profile and plans when you return</li>
+              <li>To sign you in and keep your account secure</li>
+              <li>To send account emails, such as confirmation and password reset codes</li>
+              <li>To see total usage and improve StackSmart. Our admin page shows totals only</li>
             </ul>
             <p className="mt-3">We do not sell your personal information to third parties.</p>
           </section>
 
           <section>
-            <h2 className="font-semibold text-xl text-text-primary mb-3">3. Data Storage & Security</h2>
+            <h2 className="font-semibold text-xl text-text-primary mb-3">3. AI Investment Plans</h2>
             <p>
-              Your account information is stored securely via Supabase, which provides industry-standard
-              encryption at rest and in transit. Financial data you enter into the tools is transmitted
-              over HTTPS and processed server-side to generate results.
+              When you generate a plan, the monthly amount, risk level and goal text you entered may be sent to
+              an AI provider through OpenRouter. We do not send your name, email or saved loans. The provider
+              may keep what it receives, so please leave personal details out of the goal box.
             </p>
           </section>
 
           <section>
-            <h2 className="font-semibold text-xl text-text-primary mb-3">4. Third-Party Services</h2>
+            <h2 className="font-semibold text-xl text-text-primary mb-3">4. Storage and Security</h2>
             <p>
-              StackSmart uses the following third-party services:
+              Your data is stored in a Neon database, encrypted in transit and at rest. Each request is
+              limited to the signed-in user&apos;s own data. Your sign-in session is kept in secure cookies
+              that page scripts cannot read.
             </p>
+          </section>
+
+          <section>
+            <h2 className="font-semibold text-xl text-text-primary mb-3">5. Third-Party Services</h2>
+            <p>StackSmart uses the following third-party services:</p>
             <ul className="list-disc pl-5 space-y-2 mt-3">
-              <li><strong className="text-text-primary">Supabase</strong> — authentication and database</li>
-              <li><strong className="text-text-primary">Vercel</strong> — hosting and edge delivery</li>
-              <li><strong className="text-text-primary">yfinance / Yahoo Finance</strong> — live market data (no personal data shared)</li>
+              <li><strong className="text-text-primary">Neon</strong>: sign-in, account emails and database</li>
+              <li><strong className="text-text-primary">Vercel</strong>: website hosting and page-visit analytics</li>
+              <li><strong className="text-text-primary">Railway</strong>: hosting for the StackSmart API</li>
+              <li><strong className="text-text-primary">Google</strong>: sign-in, only if you choose it</li>
+              <li><strong className="text-text-primary">OpenRouter</strong>: AI investment plans, as described above</li>
+              <li><strong className="text-text-primary">Formspark</strong>: delivery of written feedback notes</li>
+              <li><strong className="text-text-primary">Yahoo Finance and Alpha Vantage</strong>: market data (no personal data shared)</li>
             </ul>
           </section>
 
           <section>
-            <h2 className="font-semibold text-xl text-text-primary mb-3">5. Your Rights</h2>
+            <h2 className="font-semibold text-xl text-text-primary mb-3">6. Your Choices</h2>
             <p>
-              You may request deletion of your account and associated data at any time by contacting us.
-              You can also update your email and password from the Settings page.
+              You can remove a saved loan or plan at any time, and change your name, password and financial
+              profile in Settings. You can also delete your account there. That removes your account, profile,
+              loans, plans and feedback reactions. Usage records stay, with no link to you, so our totals
+              remain correct.
             </p>
           </section>
 
           <section>
-            <h2 className="font-semibold text-xl text-text-primary mb-3">6. Contact</h2>
+            <h2 className="font-semibold text-xl text-text-primary mb-3">7. Contact</h2>
             <p>
-              If you have questions about this privacy policy or want to request deletion of your data,
-              please email us at{' '}
+              If you have questions about this privacy policy or need help deleting your data, please email
+              us at{' '}
               <a href="mailto:support@stacksmart.dev" className="text-primary hover:text-primary-hover transition-colors">
                 support@stacksmart.dev
               </a>

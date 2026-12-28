@@ -30,7 +30,7 @@ export default function DashboardPreview() {
               <div className="w-3 h-3 rounded-full bg-red-500/80" />
               <div className="w-3 h-3 rounded-full bg-yellow-500/80" />
               <div className="w-3 h-3 rounded-full bg-green-500/80" />
-              <span className="ml-2 text-xs text-text-muted/50 font-mono">stacksmart.app/tools/debt-optimizer</span>
+              <span className="ml-2 text-xs text-text-muted/50 font-mono">stacksmart.dev/tools/debt-optimizer</span>
             </div>
 
             {/* Simulated tool result */}

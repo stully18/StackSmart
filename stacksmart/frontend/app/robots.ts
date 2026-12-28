@@ -5,8 +5,8 @@ export default function robots(): MetadataRoute.Robots {
     rules: {
       userAgent: '*',
       allow: '/',
-      disallow: ['/settings', '/tools/'],
+      disallow: ['/settings', '/tools/', '/plans', '/admin'],
     },
-    sitemap: 'https://stacksmart.app/sitemap.xml',
+    sitemap: 'https://stacksmart.dev/sitemap.xml',
   }
 }

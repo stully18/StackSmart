@@ -1,60 +1,74 @@
 'use client';
 
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-
-interface FinancialData {
-  monthlyBudget: number;
-  currentSavings: number;
-  totalDebt: number;
-  hasEmergencyFund: boolean;
-  riskTolerance: 'conservative' | 'moderate' | 'aggressive';
-  financialGoal: 'wealth_building' | 'income_generation' | 'capital_preservation' | 'debt_freedom';
-  timeHorizon: number;
-}
+import { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
+import { fetchProfile, putProfile } from '@/lib/api';
+import type { FinancialProfile } from '@/types';
+import { useAuth } from './AuthContext';
 
 interface FinancialContextType {
-  financialData: FinancialData;
-  updateFinancialData: (data: Partial<FinancialData>) => void;
+  /** The saved profile, or null while loading, signed out, or after a failed load. */
+  profile: FinancialProfile | null;
+  isLoading: boolean;
+  loadError: string | null;
+  reload: () => Promise<void>;
+  /** Save these fields and keep the rest as they are on the server. */
+  saveProfile: (changes: Partial<FinancialProfile>) => Promise<FinancialProfile>;
 }
-
-const defaultFinancialData: FinancialData = {
-  monthlyBudget: 500,
-  currentSavings: 5000,
-  totalDebt: 0,
-  hasEmergencyFund: true,
-  riskTolerance: 'moderate',
-  financialGoal: 'wealth_building',
-  timeHorizon: 10,
-};
 
 const FinancialContext = createContext<FinancialContextType | undefined>(undefined);
 
 export function FinancialProvider({ children }: { children: ReactNode }) {
-  const [financialData, setFinancialData] = useState<FinancialData>(defaultFinancialData);
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
+  const currentUser = useRef(userId);
+  currentUser.current = userId;
+  const [profile, setProfile] = useState<FinancialProfile | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Load from localStorage on mount
-  useEffect(() => {
-    const saved = localStorage.getItem('financialData');
-    if (saved) {
-      try {
-        setFinancialData(JSON.parse(saved));
-      } catch (e) {
-        console.error('Failed to load financial data:', e);
+  const reload = useCallback(async () => {
+    if (!userId) return;
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const next = await fetchProfile();
+      if (currentUser.current === userId) setProfile(next);
+    } catch (error) {
+      if (currentUser.current === userId) {
+        setLoadError(error instanceof Error ? error.message : 'Unable to load your profile.');
       }
+    } finally {
+      if (currentUser.current === userId) setIsLoading(false);
     }
-  }, []);
+  }, [userId]);
 
-  // Save to localStorage on changes
   useEffect(() => {
-    localStorage.setItem('financialData', JSON.stringify(financialData));
-  }, [financialData]);
+    setProfile(null);
+    setLoadError(null);
+    setIsLoading(false);
+    // Earlier versions kept these numbers in the browser. They now live in the account.
+    try {
+      localStorage.removeItem('financialData');
+    } catch {
+      // Storage can be blocked; there is nothing to clean up then.
+    }
+    void reload();
+  }, [reload]);
 
-  const updateFinancialData = (data: Partial<FinancialData>) => {
-    setFinancialData(prev => ({ ...prev, ...data }));
-  };
+  const saveProfile = useCallback(async (changes: Partial<FinancialProfile>) => {
+    // The API replaces the whole profile, so start from what is stored now
+    // rather than from a copy that another tab may have changed.
+    const latest = await fetchProfile();
+    const next = await putProfile({ ...latest, ...changes });
+    if (currentUser.current === userId) {
+      setProfile(next);
+      setLoadError(null);
+    }
+    return next;
+  }, [userId]);
 
   return (
-    <FinancialContext.Provider value={{ financialData, updateFinancialData }}>
+    <FinancialContext.Provider value={{ profile, isLoading, loadError, reload, saveProfile }}>
       {children}
     </FinancialContext.Provider>
   );

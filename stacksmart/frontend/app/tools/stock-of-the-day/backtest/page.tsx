@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import BetaNotice from '@/app/components/BetaNotice';
-import { getApiBaseUrl, getApiErrorMessage } from '@/lib/api';
+import { apiFetch } from '@/lib/api';
 import { PerformanceRecord, PerformanceSummary } from '../types';
 
 const WINDOWS: { key: '1d' | '5d' | '20d'; label: string }[] = [
@@ -22,7 +22,7 @@ function formatPercent(value: number | null): string {
 
 export default function StockOfTheDayBacktestPage() {
   const router = useRouter();
-  const { user, session, isLoading: authLoading } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
 
   const [records, setRecords] = useState<PerformanceRecord[]>([]);
   const [summary, setSummary] = useState<PerformanceSummary | null>(null);
@@ -35,25 +35,18 @@ export default function StockOfTheDayBacktestPage() {
     }
   }, [user, authLoading, router]);
 
+  const userId = user?.id;
   useEffect(() => {
-    if (!session?.access_token) return;
+    if (!userId) return;
 
     const fetchPerformance = async () => {
       setLoading(true);
       setError(null);
       try {
-        const API_BASE_URL = getApiBaseUrl();
-        const response = await fetch(`${API_BASE_URL}/api/stock-of-the-day/performance?days=90`, {
-          headers: {
-            Authorization: `Bearer ${session.access_token}`,
-          },
-        });
-
-        if (!response.ok) {
-          throw new Error(await getApiErrorMessage(response, "Couldn't load backtest history. Please try again."));
-        }
-
-        const data = await response.json();
+        const data = await apiFetch<{ performance: PerformanceRecord[]; summary: PerformanceSummary }>(
+          '/api/stock-of-the-day/performance?days=90',
+          { fallback: "Couldn't load backtest history. Please try again." },
+        );
         setRecords(data.performance);
         setSummary(data.summary);
       } catch (err) {
@@ -64,7 +57,7 @@ export default function StockOfTheDayBacktestPage() {
     };
 
     fetchPerformance();
-  }, [session?.access_token]);
+  }, [userId]);
 
   if (authLoading || !user) {
     return (

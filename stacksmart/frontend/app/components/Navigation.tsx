@@ -8,14 +8,16 @@ import { useRouter, usePathname } from 'next/navigation'
 import { useState, useEffect, useRef } from 'react'
 import { Settings, LogOut, ChevronDown, Layers, Menu, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
+import { ErrorAlert } from '@/app/components/Alerts'
 
 export default function Navigation() {
-  const { user, isLoading, signOut } = useAuth()
+  const { user, account, isLoading, signOut } = useAuth()
   const router = useRouter()
   const pathname = usePathname()
   const [showDropdown, setShowDropdown] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
+  const [signOutFailed, setSignOutFailed] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const accountButtonRef = useRef<HTMLButtonElement>(null)
   const mobileButtonRef = useRef<HTMLButtonElement>(null)
@@ -23,8 +25,12 @@ export default function Navigation() {
   const reducedMotion = useMotionPreference()
 
   const handleLogout = async () => {
-    await signOut()
-    router.push('/auth/login')
+    try {
+      await signOut()
+      router.push('/auth/login')
+    } catch {
+      setSignOutFailed(true)
+    }
   }
 
   // Scroll listener for transparent-to-solid behavior
@@ -86,15 +92,22 @@ export default function Navigation() {
 
   const navItems = [
     { href: '/tools', label: 'Tools' },
-    // { href: '/investments', label: 'Investments' }, // hidden until Plaid integration is complete
+    { href: '/plans', label: 'My plans' },
+    // Only hides the link. The API refuses anyone who is not an admin.
+    ...(account?.is_admin ? [{ href: '/admin', label: 'Admin' }] : []),
   ]
 
-  const userInitial = user?.email?.charAt(0).toUpperCase() || '?'
+  const displayName = account?.username ?? user?.email
+  const userInitial = displayName?.charAt(0).toUpperCase() || '?'
 
   const isLanding = pathname === '/'
   const isTransparent = isLanding && !scrolled
 
   return (
+    <>
+    {signOutFailed && (
+      <ErrorAlert message="You are still signed in. Check your connection and try again." onDismiss={() => setSignOutFailed(false)} />
+    )}
     <nav
       ref={navRef}
       aria-label="Main navigation"
@@ -157,7 +170,7 @@ export default function Navigation() {
                       {userInitial}
                     </span>
                   </div>
-                  <span className="text-[15px] hidden sm:inline">{user.email}</span>
+                  <span className="text-[15px] hidden sm:inline max-w-[16rem] truncate">{displayName}</span>
                   <ChevronDown size={12} className={`text-text-muted ml-0.5 transition-transform duration-150 ${showDropdown ? 'rotate-180' : ''}`} />
                 </button>
 
@@ -307,5 +320,6 @@ export default function Navigation() {
         )}
       </AnimatePresence>
     </nav>
+    </>
   )
 }

@@ -1,26 +1,22 @@
-import { supabase } from './supabase';
-import type { AddUserLoanInput, AppEventType, Loan, UserLoanRow, UserLoanUpsert } from '@/types';
+import type { Loan, LoanPayload, LoanRecord } from '@/types';
+import { ApiError, apiFetch } from './api';
 
-// Convert a DB row into the UI `Loan` shape.
-// `interest_rate_percent` is stored as the UI percentage and maps directly to
-// `Loan.interest_rate` (the optimizer divides by 100 when building its request).
-export function rowToLoan(row: UserLoanRow): Loan {
+// `interest_rate_percent` holds the percentage the user typed (7.5 means 7.5%).
+// It maps directly to `Loan.interest_rate`; the optimizer divides by 100 itself.
+export function recordToLoan(record: LoanRecord): Loan {
   return {
-    id: row.id,
-    loan_type: row.loan_type,
-    loan_name: row.loan_name,
-    principal: Number(row.principal),
-    interest_rate: Number(row.interest_rate_percent),
-    minimum_payment: Number(row.minimum_payment),
-    term_months: row.term_months ?? undefined,
+    id: record.loan_id,
+    loan_type: record.loan_type,
+    loan_name: record.loan_name,
+    principal: Number(record.principal),
+    interest_rate: Number(record.interest_rate_percent),
+    minimum_payment: Number(record.minimum_payment),
+    term_months: record.term_months ?? undefined,
   };
 }
 
-// Convert a UI `Loan` into an upsert payload for the `user_loans` table.
-export function loanToUpsert(loan: Loan, userId: string, sortOrder: number): UserLoanUpsert {
+export function loanToPayload(loan: Loan, sortOrder: number): LoanPayload {
   return {
-    id: loan.id,
-    user_id: userId,
     loan_type: loan.loan_type,
     loan_name: loan.loan_name.trim() || 'Untitled loan',
     principal: loan.principal,
@@ -31,78 +27,29 @@ export function loanToUpsert(loan: Loan, userId: string, sortOrder: number): Use
   };
 }
 
-// Load the signed-in user's saved loans, ordered for display.
-export async function loadUserLoans(): Promise<Loan[]> {
-  const { data, error } = await supabase
-    .from('user_loans')
-    .select('id,user_id,loan_type,loan_name,principal,interest_rate_percent,minimum_payment,term_months,sort_order,created_at,updated_at')
-    .order('sort_order', { ascending: true })
-    .order('created_at', { ascending: true });
-
-  if (error) throw error;
-  const rows = (data ?? []) as unknown as UserLoanRow[];
-  return rows.map((row) => rowToLoan(row));
+/** The signed-in user's saved loans, in display order. */
+export async function fetchLoans(): Promise<LoanRecord[]> {
+  return (await apiFetch<{ loans: LoanRecord[] }>('/api/loans', { fallback: 'Unable to load your saved loans.' })).loans;
 }
 
-// Replace the signed-in user's entire loan list.
-// Deletes existing rows for the user, then inserts the current set.
-export async function replaceUserLoans(userId: string, loans: Loan[]): Promise<void> {
-  const { error: deleteError } = await supabase
-    .from('user_loans')
-    .delete()
-    .eq('user_id', userId);
-
-  if (deleteError) throw deleteError;
-
-  if (loans.length === 0) return;
-
-  const rows = loans.map((loan, index) => loanToUpsert(loan, userId, index));
-  const { error: insertError } = await supabase
-    .from('user_loans')
-    .insert(rows);
-
-  if (insertError) throw insertError;
-}
-
-// Add a single loan for the signed-in user by calling the `add_user_loan` RPC.
-// `interest_rate` is passed through as the UI percentage (`p_interest_rate_percent`).
-export async function addUserLoan(input: AddUserLoanInput): Promise<Loan> {
-  const { data, error } = await supabase.rpc('add_user_loan', {
-    p_loan_type: input.loan_type,
-    p_loan_name: input.loan_name,
-    p_principal: input.principal,
-    p_interest_rate_percent: input.interest_rate,
-    p_minimum_payment: input.minimum_payment,
-    p_term_months: input.term_months ?? null,
-    p_sort_order: input.sort_order ?? null,
+/**
+ * Save one loan and leave the others alone. The browser chose the id, so sending
+ * the same loan again updates it instead of making a second copy.
+ */
+export function saveLoan(loan: Loan, sortOrder: number): Promise<LoanRecord> {
+  return apiFetch<LoanRecord>(`/api/loans/${encodeURIComponent(loan.id)}`, {
+    method: 'PUT',
+    body: loanToPayload(loan, sortOrder),
+    fallback: 'This loan was not saved. Please check the numbers and try again.',
   });
-
-  if (error) throw error;
-  return rowToLoan(data as UserLoanRow);
 }
 
-// Remove a single loan by id via the `remove_user_loan` RPC. Returns the
-// deleted loan's id, or throws if the RPC reports an error.
-export async function removeUserLoan(loanId: string): Promise<string> {
-  const { data, error } = await supabase.rpc('remove_user_loan', {
-    p_loan_id: loanId,
-  });
-
-  if (error) throw error;
-  return data as string;
-}
-
-// Append an app event to `public.app_events` via the `log_app_event` RPC.
-// Returns the new event's id; throws if the RPC reports an error.
-export async function logAppEvent(
-  eventType: AppEventType,
-  metadata: Record<string, unknown> = {},
-): Promise<string> {
-  const { data, error } = await supabase.rpc('log_app_event', {
-    p_event_type: eventType,
-    p_metadata: metadata,
-  });
-
-  if (error) throw error;
-  return data as string;
+/** Remove one loan. Already gone counts as removed. */
+export async function deleteLoan(loanId: string): Promise<void> {
+  try {
+    await apiFetch(`/api/loans/${encodeURIComponent(loanId)}`, { method: 'DELETE' });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return;
+    throw error;
+  }
 }

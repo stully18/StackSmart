@@ -68,13 +68,12 @@ export interface MultiLoanRequest {
   market_assumptions: MarketAssumptions;
 }
 
-// ============= Persisted User Loans (Supabase `public.user_loans`) =============
+// ============= Saved data (FastAPI; names match the database columns) =============
 
-// A single row in the `user_loans` table. `interest_rate_percent` is the
-// UI-entered percentage value (e.g. 7.5), NOT a decimal.
-export interface UserLoanRow {
-  id: string;
-  user_id: string;
+// A saved loan. `interest_rate_percent` is the percentage the user typed
+// (e.g. 7.5), NOT a decimal.
+export interface LoanRecord {
+  loan_id: string;
   loan_type: LoanType;
   loan_name: string;
   principal: number;
@@ -86,30 +85,69 @@ export interface UserLoanRow {
   updated_at: string;
 }
 
-// Insert/update payload (server-managed timestamps excluded).
-export type UserLoanUpsert = Omit<UserLoanRow, 'created_at' | 'updated_at'>;
+export type LoanPayload = Omit<LoanRecord, 'loan_id' | 'created_at' | 'updated_at'>;
 
-// ============= App Event Logging =============
+export interface AccountInfo {
+  user_id: string;
+  username: string | null; // null until the user chooses one
+  is_admin: boolean;
+}
 
-// Whitelist of known event types recorded in `public.app_events`.
-// Mirrors the SQL check constraint on `app_events.event_type`.
-export type AppEventType =
-  | 'account_created'
-  | 'sign_in'
-  | 'sign_out'
-  | 'loan_added'
-  | 'loan_removed'
-  | 'loan_saved'
-  | 'report_spawned'
-  | 'report_generated'
-  | 'feedback_submitted';
+export type RiskLevel = 'conservative' | 'moderate' | 'aggressive';
+export type GoalCode = 'wealth_building' | 'income_generation' | 'capital_preservation' | 'debt_freedom';
 
-// Payload for the `add_user_loan` RPC. Same shape as a UI `Loan` minus the
-// server-assigned `id`, with an optional `sort_order`. `interest_rate` is the
-// UI percentage (e.g. 7.5), which the RPC stores as `interest_rate_percent`.
-export type AddUserLoanInput = Omit<Loan, 'id'> & {
-  sort_order?: number | null;
-};
+// Null means unanswered.
+export interface FinancialProfile {
+  monthly_budget: number | null;
+  current_savings: number | null;
+  has_emergency_fund: boolean | null;
+  risk_level: RiskLevel | null;
+  goal_code: GoalCode | null;
+  time_horizon_years: number | null;
+  updated_at?: string | null;
+}
+
+export interface SavedPlanAllocation {
+  ticker: string;
+  name: string;
+  category: string;
+  percentage: number;
+  monthly_amount: number;
+  reason: string | null;
+  price_at_recommendation: number | null;
+}
+
+export interface SavedPlan {
+  plan_id: string;
+  risk_level: RiskLevel;
+  monthly_amount: number;
+  goal_text: string | null;
+  status: string;
+  ai_model: string | null; // null = rule-based
+  error_code: string | null;
+  created_at: string;
+  completed_at: string | null;
+  allocations: SavedPlanAllocation[]; // a low-risk plan has one row, ticker "HYSA" (savings)
+}
+
+// Events the browser reports. The backend records the rest when they happen.
+export type AppEventType = 'sign_in' | 'sign_out';
+
+export type FeedbackReaction = 'useful' | 'confusing' | 'missing-context' | 'bug';
+
+// Site-wide totals. Never describes an individual user.
+export interface AdminStats {
+  total_users: number;
+  signups_by_day: { date: string; count: number }[];
+  active_users_7d: number;
+  active_users_30d: number;
+  returning_users: number;
+  loans_saved: number;
+  plans_generated: number;
+  top_funds: { ticker: string; name: string; plan_count: number }[];
+  feedback_by_reaction: { reaction: string; count: number }[];
+  events_by_type: { event_type: string; count: number }[];
+}
 
 export interface DebtPriority {
   loan_name: string;

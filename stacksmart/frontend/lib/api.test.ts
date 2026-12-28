@@ -1,10 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const { getAccessToken } = vi.hoisted(() => ({ getAccessToken: vi.fn() }));
+vi.mock('@/lib/auth-token', () => ({ getAccessToken }));
+
 // NEXT_PUBLIC_API_URL is provided via vitest.config.ts `test.env` so that
 // lib/api.ts (which reads it at import time) does not throw on import.
 
 import {
+  ApiError,
+  apiFetch,
   fetchPlanGenerationStatus,
+  logAppEvent,
+  putProfile,
   generatePersonalizedPlan,
   getApiErrorMessage,
 } from '@/lib/api';
@@ -21,6 +28,11 @@ function makeResponse(opts: {
     json: async () => opts.body,
   } as unknown as Response;
 }
+
+beforeEach(() => {
+  getAccessToken.mockReset();
+  getAccessToken.mockResolvedValue('tok-abc');
+});
 
 describe('getApiErrorMessage', () => {
   it('prefers a string `detail` field', async () => {
@@ -61,7 +73,7 @@ describe('getApiErrorMessage', () => {
 
 describe('fetchPlanGenerationStatus', () => {
   beforeEach(() => {
-    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('GETs the status endpoint with a bearer token and returns the body', async () => {
@@ -74,7 +86,7 @@ describe('fetchPlanGenerationStatus', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const result = await fetchPlanGenerationStatus('tok-abc');
+    const result = await fetchPlanGenerationStatus();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
@@ -94,7 +106,7 @@ describe('fetchPlanGenerationStatus', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(fetchPlanGenerationStatus('tok-abc')).rejects.toThrow(
+    await expect(fetchPlanGenerationStatus()).rejects.toThrow(
       /already generated an AI plan today/i
     );
   });
@@ -102,7 +114,7 @@ describe('fetchPlanGenerationStatus', () => {
 
 describe('generatePersonalizedPlan', () => {
   beforeEach(() => {
-    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('POSTs the payload with JSON + bearer headers and returns the body', async () => {
@@ -112,14 +124,14 @@ describe('generatePersonalizedPlan', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const payload = { monthly_investment_amount: 500 };
-    const result = await generatePersonalizedPlan(payload, 'tok-xyz');
+    const result = await generatePersonalizedPlan(payload);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://api.example.test/api/plan/generate');
     expect(init.method).toBe('POST');
     expect(init.headers['Content-Type']).toBe('application/json');
-    expect(init.headers.Authorization).toBe('Bearer tok-xyz');
+    expect(init.headers.Authorization).toBe('Bearer tok-abc');
     expect(init.body).toBe(JSON.stringify(payload));
     expect(result).toEqual({ portfolio_name: 'Plan' });
   });
@@ -134,7 +146,7 @@ describe('generatePersonalizedPlan', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(generatePersonalizedPlan({}, 'tok-xyz')).rejects.toThrow(
+    await expect(generatePersonalizedPlan({})).rejects.toThrow(
       /unavailable right now/i
     );
   });
@@ -210,8 +222,7 @@ describe('generatePersonalizedPlan', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await generatePersonalizedPlan(
-      { monthly_investment_amount: 1000 },
-      'tok-ai'
+      { monthly_investment_amount: 1000 }
     );
 
     // generatePersonalizedPlan returns the parsed JSON verbatim, so rich
@@ -244,11 +255,66 @@ describe('generatePersonalizedPlan', () => {
 describe('planning network errors', () => {
   it('explains connection failures instead of showing Failed to fetch', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
-    await expect(generatePersonalizedPlan({}, 'token')).rejects.toThrow('Unable to connect to StackSmart');
+    await expect(generatePersonalizedPlan({})).rejects.toThrow('Unable to connect to StackSmart');
   });
 
   it('explains timeouts without implying that a plan was generated', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new DOMException('Timed out', 'TimeoutError')));
-    await expect(generatePersonalizedPlan({}, 'token')).rejects.toThrow('Plan generation took too long');
+    await expect(generatePersonalizedPlan({})).rejects.toThrow('Plan generation took too long');
+  });
+});
+
+describe('apiFetch', () => {
+  const unauthorized = () => makeResponse({ ok: false, status: 401, body: { detail: 'Invalid token' } });
+  const ok = (body: unknown) => makeResponse({ ok: true, status: 200, body });
+
+  it('gets one new token after a 401 and repeats the same request', async () => {
+    getAccessToken.mockResolvedValueOnce('old').mockResolvedValueOnce('new');
+    const fetchMock = vi.fn().mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(ok({ done: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apiFetch('/api/thing', { method: 'PUT', body: { a: 1 } })).resolves.toEqual({ done: true });
+
+    expect(getAccessToken).toHaveBeenNthCalledWith(2, { forceRefresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual(['Bearer old', 'Bearer new']);
+    expect(fetchMock.mock.calls[1][1].body).toBe('{"a":1}');
+  });
+
+  it('gives up after one retry', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(unauthorized());
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(apiFetch('/api/thing')).rejects.toMatchObject({ status: 401, message: expect.stringContaining('sign in again') });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not call the API when nobody is signed in', async () => {
+    getAccessToken.mockResolvedValue(null);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(apiFetch('/api/thing')).rejects.toBeInstanceOf(ApiError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the status of other errors and does not retry them', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse({ ok: false, status: 409, body: { detail: 'Taken' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(apiFetch('/api/thing')).rejects.toMatchObject({ status: 409, message: 'Taken' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never lets a failed usage event reach the caller, and sends only its type', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(logAppEvent('sign_in')).resolves.toBeUndefined();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ event_type: 'sign_in' });
+  });
+
+  it('sends all six profile fields, with null for unanswered ones, and no server timestamp', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(ok({}));
+    vi.stubGlobal('fetch', fetchMock);
+    const profile = { monthly_budget: 5, current_savings: null, has_emergency_fund: false, risk_level: null, goal_code: null, time_horizon_years: 10 };
+    await putProfile({ ...profile, updated_at: '2026-01-01' });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(profile);
   });
 });

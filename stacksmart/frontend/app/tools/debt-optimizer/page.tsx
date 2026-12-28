@@ -2,17 +2,20 @@
 
 import NumberInput from '@/components/ui/NumberInput';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, FileText, CreditCard, TrendingUp, Rocket, BarChart3, Check } from 'lucide-react';
-import type { Loan, LoanType, MultiLoanRequest, MultiLoanResult, MarketAssumptions } from '@/types';
+import { AlertCircle, ArrowLeft, FileText, CreditCard, TrendingUp, Rocket, BarChart3, Check } from 'lucide-react';
+import type { LoanType, MultiLoanRequest, MultiLoanResult, MarketAssumptions } from '@/types';
 import { useFinancialData } from '../../context/FinancialContext';
 import { useAuth } from '../../context/AuthContext';
 import BetaNotice from '@/app/components/BetaNotice';
 import FeedbackPanel from '@/app/components/FeedbackPanel';
 import { getApiBaseUrl, getApiErrorMessage } from '@/lib/api';
-import { loadUserLoans, replaceUserLoans, addUserLoan, removeUserLoan, logAppEvent } from '@/lib/loans';
+import LoanCard from './LoanCard';
+import { useLoanDrafts } from './useLoanDrafts';
+
+const DEFAULT_MONTHLY_BUDGET = 500;
 
 interface VooMarketData {
   ticker: string;
@@ -29,17 +32,17 @@ interface VooMarketData {
 export default function DebtOptimizerPage() {
   const router = useRouter();
   const { user, isLoading: authLoading } = useAuth();
-  const { financialData, updateFinancialData } = useFinancialData();
-  const [loans, setLoans] = useState<Loan[]>([]);
-  const [monthlyBudget, setMonthlyBudget] = useState<string>(financialData.monthlyBudget.toString());
+  const { profile, saveProfile } = useFinancialData();
+  const { drafts, isLoading: isLoadingSavedLoans, loadError, reload, add, update, save, remove } = useLoanDrafts(user?.id ?? null);
+  const loans = drafts.map((draft) => draft.loan);
+  const [monthlyBudget, setMonthlyBudget] = useState<string>(DEFAULT_MONTHLY_BUDGET.toString());
+  const [budgetStatus, setBudgetStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const budgetEdited = useRef(false);
   const [result, setResult] = useState<MultiLoanResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [vooData, setVooData] = useState<VooMarketData | null>(null);
   const [marketDataLoading, setMarketDataLoading] = useState(false);
-  const [isLoadingSavedLoans, setIsLoadingSavedLoans] = useState(false);
-  const [isSavingLoans, setIsSavingLoans] = useState(false);
-  const [savedLoansMessage, setSavedLoansMessage] = useState<string | null>(null);
 
   // Redirect to login only AFTER auth finishes loading and there's truly no user
   useEffect(() => {
@@ -48,107 +51,36 @@ export default function DebtOptimizerPage() {
     }
   }, [user, authLoading, router]);
 
-  // Load the signed-in user's saved loans once auth resolves.
+  // Start from the saved amount, unless the user has already typed one.
   useEffect(() => {
-    if (!user) return;
+    if (!budgetEdited.current && profile?.monthly_budget != null) {
+      setMonthlyBudget(profile.monthly_budget.toString());
+    }
+  }, [profile]);
 
-    let isMounted = true;
-
-    const fetchSavedLoans = async () => {
-      setIsLoadingSavedLoans(true);
-      setSavedLoansMessage(null);
-
-      try {
-        const savedLoans = await loadUserLoans();
-        if (isMounted) {
-          setLoans(savedLoans);
-        }
-      } catch (err) {
-        if (isMounted) {
-          setError(err instanceof Error ? err.message : 'Failed to load saved loans');
-        }
-      } finally {
-        if (isMounted) {
-          setIsLoadingSavedLoans(false);
-        }
-      }
-    };
-
-    fetchSavedLoans();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [user]);
-
-  // Sync monthly budget to context when it changes
+  // Save the amount to the profile shortly after typing stops.
   useEffect(() => {
+    if (!budgetEdited.current) return;
     const budget = parseFloat(monthlyBudget);
-    if (!isNaN(budget) && budget > 0) {
-      updateFinancialData({ monthlyBudget: budget });
+    if (!Number.isFinite(budget) || budget < 0 || budget > 1e9) {
+      setBudgetStatus('idle');
+      return;
     }
-  }, [monthlyBudget]);
-
-  // Update total debt in context when loans change
-  useEffect(() => {
-    const totalDebt = loans.reduce((sum, loan) => sum + loan.principal, 0);
-    updateFinancialData({ totalDebt });
-  }, [loans]);
-
-  // Add a loan: optimistic client row, then persist via the `add_user_loan`
-  // RPC and reconcile the temporary id with the server-assigned id. Rolls back
-  // to the previous list if the RPC fails.
-  const addLoan = async () => {
-    const tempId = crypto.randomUUID();
-    const optimisticLoan: Loan = {
-      id: tempId,
-      loan_type: 'student_loan',
-      loan_name: `Loan ${loans.length + 1}`,
-      principal: 0,
-      interest_rate: 0,
-      minimum_payment: 0,
-      term_months: 120
+    let isCurrent = true;
+    const timer = setTimeout(async () => {
+      setBudgetStatus('saving');
+      try {
+        await saveProfile({ monthly_budget: budget });
+        if (isCurrent) setBudgetStatus('saved');
+      } catch {
+        if (isCurrent) setBudgetStatus('error');
+      }
+    }, 1000);
+    return () => {
+      isCurrent = false;
+      clearTimeout(timer);
     };
-
-    const previous = loans;
-    setLoans([...loans, optimisticLoan]);
-    setError(null);
-
-    try {
-      const saved = await addUserLoan({
-        loan_type: optimisticLoan.loan_type,
-        loan_name: optimisticLoan.loan_name,
-        principal: optimisticLoan.principal,
-        interest_rate: optimisticLoan.interest_rate,
-        minimum_payment: optimisticLoan.minimum_payment,
-        term_months: optimisticLoan.term_months,
-      });
-      // Swap the optimistic row for the persisted row (server id + sort_order).
-      setLoans((current) => current.map((l) => (l.id === tempId ? saved : l)));
-    } catch (err) {
-      setLoans(previous);
-      setError(err instanceof Error ? err.message : 'Failed to add loan');
-    }
-  };
-
-  // Remove a loan: optimistic removal, then persist via the
-  // `remove_user_loan` RPC. Rolls back if the RPC fails.
-  const removeLoan = async (id: string) => {
-    const previous = loans;
-    setLoans(loans.filter((l) => l.id !== id));
-    setError(null);
-
-    try {
-      await removeUserLoan(id);
-    } catch (err) {
-      setLoans(previous);
-      setError(err instanceof Error ? err.message : 'Failed to remove loan');
-    }
-  };
-
-  const updateLoan = (id: string, field: keyof Loan, value: any) => {
-    setLoans(loans.map(l => l.id === id ? { ...l, [field]: value } : l));
-  };
+  }, [monthlyBudget, saveProfile]);
 
   const handleOptimize = async () => {
     if (loans.length === 0) {
@@ -198,34 +130,6 @@ export default function DebtOptimizerPage() {
       setError(err instanceof Error ? err.message : 'Failed to optimize');
     } finally {
       setIsLoading(false);
-    }
-  };
-
-  const handleSaveLoans = async () => {
-    if (!user) {
-      setError('Please sign in to save loans');
-      return;
-    }
-
-    setIsSavingLoans(true);
-    setError(null);
-    setSavedLoansMessage(null);
-
-    try {
-      await replaceUserLoans(user.id, loans);
-      setSavedLoansMessage('Loans saved. They will be here next time you sign in.');
-      // Best-effort event log; never block on it or surface its failure.
-      try {
-        await logAppEvent('loan_saved', { source: 'debt_optimizer_save', count: loans.length });
-      } catch (eventErr) {
-        if (process.env.NODE_ENV === 'development') {
-          console.warn('[DebtOptimizer] loan_saved event logging failed:', eventErr);
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save loans');
-    } finally {
-      setIsSavingLoans(false);
     }
   };
 
@@ -349,29 +253,32 @@ export default function DebtOptimizerPage() {
 
         {/* Loan Input Section */}
         <div className="bg-surface border border-border-subtle rounded-xl p-6 mb-6">
-          <div className="flex justify-between items-center mb-4">
-            <h2 className="text-2xl font-semibold tracking-tight text-text-primary">Your Loans</h2>
-            <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
-              {isLoadingSavedLoans && (
-                <span className="text-xs text-text-muted">Loading saved loans...</span>
-              )}
-              <button
-                onClick={handleSaveLoans}
-                disabled={isSavingLoans || isLoadingSavedLoans}
-                className="px-4 py-2 bg-surface-elevated hover:bg-surface border border-border text-text-secondary hover:text-text-primary rounded-lg transition-colors font-semibold text-sm disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isSavingLoans ? 'Saving...' : 'Save Loans'}
-              </button>
-              <button
-                onClick={addLoan}
-                className="px-4 py-2 bg-primary hover:bg-primary-hover text-[#0f2a00] rounded-lg transition-colors font-semibold text-sm active:scale-[0.98]"
-              >
-                + Add Loan
-              </button>
+          <div className="flex justify-between items-center gap-4 mb-4">
+            <div>
+              <h2 className="text-2xl font-semibold tracking-tight text-text-primary">Your Loans</h2>
+              <p className="mt-1 text-sm text-text-secondary">Save each loan to find it here next time.</p>
             </div>
+            <button
+              type="button"
+              onClick={add}
+              disabled={isLoadingSavedLoans}
+              className="shrink-0 min-h-11 px-4 py-2 bg-primary hover:bg-primary-hover text-[#0f2a00] rounded-lg font-semibold text-sm disabled:opacity-60"
+            >
+              + Add Loan
+            </button>
           </div>
 
-          {loans.length === 0 ? (
+          {loadError && (
+            <div role="alert" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded border-l-4 border-destructive bg-surface-elevated/40 p-3 text-sm text-red-400">
+              <AlertCircle size={16} aria-hidden />
+              <span>{loadError} Your saved loans are not lost.</span>
+              <button type="button" onClick={() => void reload()} className="font-semibold underline">Try again</button>
+            </div>
+          )}
+
+          {isLoadingSavedLoans && loans.length === 0 ? (
+            <p role="status" className="py-12 text-center text-text-secondary">Loading saved loans...</p>
+          ) : loans.length === 0 ? (
             <div className="text-center py-12">
               <div className="flex justify-center mb-4"><FileText size={48} className="text-text-muted" /></div>
               <p className="text-xl text-text-secondary mb-2">No loans added yet</p>
@@ -396,81 +303,14 @@ export default function DebtOptimizerPage() {
             </div>
           ) : (
             <div className="space-y-4">
-              {loans.map((loan) => (
-                <div key={loan.id} className="bg-surface-elevated/30 border border-border-subtle rounded-xl p-4">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <label htmlFor={`loan-${loan.id}-type`} className="block text-sm text-text-muted mb-1">Loan Type</label>
-                      <select
-                        id={`loan-${loan.id}-type`} aria-label="Loan type"
-                        value={loan.loan_type}
-                        onChange={(e) => updateLoan(loan.id, 'loan_type', e.target.value as LoanType)}
-                        className="w-full bg-surface border border-border-subtle rounded-lg px-3 py-2 text-text-primary focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-                      >
-                        <option value="student_loan">Student Loan</option>
-                        <option value="car_loan">Car Loan</option>
-                        <option value="credit_card">Credit Card</option>
-                        <option value="personal_loan">Personal Loan</option>
-                        <option value="other">Other</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label htmlFor={`loan-${loan.id}-name`} className="block text-sm text-text-muted mb-1">Loan Name</label>
-                      <input
-                        type="text"
-                        id={`loan-${loan.id}-name`} aria-label="Loan name"
-                        value={loan.loan_name}
-                        onChange={(e) => updateLoan(loan.id, 'loan_name', e.target.value)}
-                        className="w-full bg-surface border border-border-subtle rounded-lg px-3 py-2 text-text-primary focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-                        placeholder="e.g., Chase Credit Card"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor={`loan-${loan.id}-principal`} className="block text-sm text-text-muted mb-1">Amount Owed ($)</label>
-                      <NumberInput
-                        type="number" step="0.01"
-                        id={`loan-${loan.id}-principal`} aria-label="Amount owed" stepperLabel="Amount owed" value={loan.principal || ''}
-                        onChange={(e) => updateLoan(loan.id, 'principal', parseFloat(e.target.value) || 0)}
-                        className="w-full bg-surface border border-border-subtle rounded-lg px-3 py-2 text-text-primary focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-                        placeholder="25000"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor={`loan-${loan.id}-interest`} className="block text-sm text-text-muted mb-1">Interest Rate (%)</label>
-                      <NumberInput
-                        type="number"
-                        step="0.1"
-                        id={`loan-${loan.id}-interest`} aria-label="Interest rate" stepperLabel="Interest rate" value={loan.interest_rate || ''}
-                        onChange={(e) => updateLoan(loan.id, 'interest_rate', parseFloat(e.target.value) || 0)}
-                        className="w-full bg-surface border border-border-subtle rounded-lg px-3 py-2 text-text-primary focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-                        placeholder="7.5"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor={`loan-${loan.id}-payment`} className="block text-sm text-text-muted mb-1">Monthly Payment ($)</label>
-                      <NumberInput
-                        type="number" step="0.01"
-                        id={`loan-${loan.id}-payment`} aria-label="Monthly payment" stepperLabel="Monthly payment" value={loan.minimum_payment || ''}
-                        onChange={(e) => updateLoan(loan.id, 'minimum_payment', parseFloat(e.target.value) || 0)}
-                        className="w-full bg-surface border border-border-subtle rounded-lg px-3 py-2 text-text-primary focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-                        placeholder="200"
-                      />
-                    </div>
-
-                    <div className="flex items-end">
-                      <button
-                        onClick={() => removeLoan(loan.id)}
-                        className="w-full px-4 py-2 bg-surface-elevated hover:bg-destructive/20 border border-border hover:border-destructive/50 text-text-secondary hover:text-destructive rounded-lg transition-colors"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                </div>
+              {drafts.map((draft) => (
+                <LoanCard
+                  key={draft.loan.id}
+                  draft={draft}
+                  onChange={(field, value) => update(draft.loan.id, field, value)}
+                  onSave={() => void save(draft.loan.id)}
+                  onRemove={() => void remove(draft.loan.id)}
+                />
               ))}
             </div>
           )}
@@ -482,11 +322,16 @@ export default function DebtOptimizerPage() {
               <NumberInput
                 type="number" step="0.01"
                 id="debt-monthly-budget" aria-label="Monthly spare cash" stepperLabel="Monthly spare cash" value={monthlyBudget}
-                onChange={(e) => setMonthlyBudget(e.target.value)}
+                onChange={(e) => { budgetEdited.current = true; setMonthlyBudget(e.target.value); }}
                 className="w-full bg-surface border border-border-subtle rounded-lg px-3 py-2 text-text-primary focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
                 placeholder="100"
               />
               <p className="text-xs text-text-muted/70 mt-1">Extra money you have each month after paying all minimums and expenses</p>
+              <p role="status" className={`min-h-5 text-xs mt-1 ${budgetStatus === 'error' ? 'text-red-400' : 'text-text-secondary'}`}>
+                {budgetStatus === 'saving' && 'Saving to your profile...'}
+                {budgetStatus === 'saved' && 'Saved to your profile'}
+                {budgetStatus === 'error' && 'Not saved to your profile. You can still use this amount below.'}
+              </p>
             </div>
           </div>
 
@@ -505,12 +350,6 @@ export default function DebtOptimizerPage() {
           {error && (
             <div role="alert" className="mt-4 p-3 bg-surface border-l-4 border-destructive rounded text-destructive text-sm">
               {error}
-            </div>
-          )}
-
-          {savedLoansMessage && (
-            <div role="status" className="mt-4 p-3 bg-surface border-l-4 border-success rounded text-success text-sm">
-              {savedLoansMessage}
             </div>
           )}
         </div>

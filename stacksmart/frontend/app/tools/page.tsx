@@ -108,8 +108,8 @@ export default function ToolsPage() {
 
         <div className="mb-8">
           <BetaNotice
-            title="Manual inputs are the beta-ready path"
-            message="Enter only the numbers needed for each calculator. Account linking is optional while StackSmart keeps Plaid-powered flows in beta."
+            title="No bank login needed"
+            message="Enter only the numbers each calculator needs. StackSmart never asks to connect your bank or brokerage accounts."
           />
         </div>
 

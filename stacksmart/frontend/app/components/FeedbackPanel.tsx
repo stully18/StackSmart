@@ -2,67 +2,56 @@
 
 import { FormEvent, useState } from 'react'
 import { CheckCircle2, MessageSquare, Send, XCircle } from 'lucide-react'
-import { useAuth } from '@/app/context/AuthContext';
-import { logAppEvent } from '@/lib/loans';
+import { sendFeedback } from '@/lib/api'
+import type { FeedbackReaction } from '@/types'
 
 interface FeedbackPanelProps {
   source: string
 }
 
+// Written notes go to Formspark. Without an endpoint the panel asks for a reaction only.
 const FORMSPARK_ENDPOINT = process.env.NEXT_PUBLIC_FORMSPARK_FEEDBACK_ENDPOINT
 
+async function sendNote(source: string, reaction: FeedbackReaction, message: string) {
+  const response = await fetch(FORMSPARK_ENDPOINT!, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      source,
+      reaction,
+      message,
+      submitted_at: new Date().toISOString(),
+      _email: { subject: `StackSmart beta feedback: ${source}` },
+    }),
+  })
+  if (!response.ok) throw new Error(`Formspark returned ${response.status}`)
+}
+
 export default function FeedbackPanel({ source }: FeedbackPanelProps) {
-  const { user } = useAuth()
-  const [reaction, setReaction] = useState('useful')
+  const [reaction, setReaction] = useState<FeedbackReaction>('useful')
   const [note, setNote] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle')
+  const [status, setStatus] = useState<'idle' | 'success' | 'error' | 'note-failed'>('idle')
 
-  const sendFeedback = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-
-    if (!FORMSPARK_ENDPOINT || !note.trim()) return
-
     setIsSubmitting(true)
-    setStatus('idle')
-
+    const message = note.trim()
     try {
-      const response = await fetch(FORMSPARK_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          source,
-          reaction,
-          message: note.trim(),
-          page_url: window.location.href,
-          user_id: user?.id ?? null,
-          user_email: user?.email ?? null,
-          submitted_at: new Date().toISOString(),
-          _email: {
-            subject: `StackSmart beta feedback: ${source}`,
-          },
-        }),
-      })
-
-      if (!response.ok) {
-        throw new Error(`Formspark returned ${response.status}`)
+      // After a failed note, the reaction is already recorded: send only the note.
+      if (status !== 'note-failed') await sendFeedback(source, reaction)
+      if (FORMSPARK_ENDPOINT && message) {
+        try {
+          await sendNote(source, reaction, message)
+        } catch (error) {
+          console.error('[FeedbackPanel] Note was not sent:', error)
+          setStatus('note-failed')
+          return
+        }
       }
-
       setNote('')
       setReaction('useful')
       setStatus('success')
-
-      // Best-effort event log; never block on it or surface its failure.
-      try {
-        await logAppEvent('feedback_submitted', { source, reaction })
-      } catch (eventErr) {
-        if (process.env.NODE_ENV === 'development') {
-          console.warn('[FeedbackPanel] feedback_submitted event logging failed:', eventErr)
-        }
-      }
     } catch (error) {
       console.error('[FeedbackPanel] Feedback submission failed:', error)
       setStatus('error')
@@ -80,14 +69,14 @@ export default function FeedbackPanel({ source }: FeedbackPanelProps) {
             <h3 className="text-lg font-semibold text-text-primary">Help shape the beta</h3>
           </div>
           <p className="text-sm leading-6 text-text-secondary">
-            Send quick feedback about what decision you were trying to make and where the result did or did not help.
+            Tell us whether this result helped with the decision you were trying to make.
           </p>
         </div>
 
-        <form onSubmit={sendFeedback} className="grid w-full gap-3 lg:max-w-md">
+        <form onSubmit={handleSubmit} className="grid w-full gap-3 lg:max-w-md">
           <select
             value={reaction}
-            onChange={(event) => setReaction(event.target.value)}
+            onChange={(event) => setReaction(event.target.value as FeedbackReaction)}
             className="w-full rounded-lg border border-border bg-surface-elevated/60 px-3 py-2 text-sm text-text-primary focus:border-primary focus:ring-1 focus:ring-primary/20"
             aria-label="Feedback reaction"
           >
@@ -96,19 +85,20 @@ export default function FeedbackPanel({ source }: FeedbackPanelProps) {
             <option value="missing-context">Missing context</option>
             <option value="bug">Something broke</option>
           </select>
-          <textarea
-            aria-label="Your feedback"
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
-            rows={3}
-            placeholder="Example: I was deciding whether to pay off a 7% loan or increase my 401(k)."
-            required
-            minLength={8}
-            className="w-full resize-none rounded-lg border border-border bg-surface-elevated/60 px-3 py-2 text-sm text-text-primary placeholder-text-muted/70 focus:border-primary focus:ring-1 focus:ring-primary/20"
-          />
+          {FORMSPARK_ENDPOINT && (
+            <textarea
+              aria-label="Your feedback (optional)"
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              rows={3}
+              maxLength={2000}
+              placeholder="Optional. Example: I was deciding whether to pay off a 7% loan or increase my 401(k)."
+              className="w-full resize-none rounded-lg border border-border bg-surface-elevated/60 px-3 py-2 text-sm text-text-primary placeholder-text-muted/70 focus:border-primary focus:ring-1 focus:ring-primary/20"
+            />
+          )}
           <button
             type="submit"
-            disabled={isSubmitting || !FORMSPARK_ENDPOINT}
+            disabled={isSubmitting}
             aria-busy={isSubmitting}
             className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-gray-900 transition-colors hover:bg-primary-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
           >
@@ -127,15 +117,17 @@ export default function FeedbackPanel({ source }: FeedbackPanelProps) {
               Feedback did not send. Please try again in a minute.
             </p>
           )}
-          {!FORMSPARK_ENDPOINT && (
-            <p className="flex items-center gap-2 text-xs text-text-muted">
+          {status === 'note-failed' && (
+            <p role="alert" className="flex items-center gap-2 text-xs font-medium text-red-400">
               <XCircle size={14} />
-              Feedback is not configured yet. Add NEXT_PUBLIC_FORMSPARK_FEEDBACK_ENDPOINT.
+              We saved your reaction, but your note did not send. Please try again.
             </p>
           )}
-          <p className="text-xs text-text-muted">
-            Avoid sharing account numbers or other sensitive financial details.
-          </p>
+          {FORMSPARK_ENDPOINT && (
+            <p className="text-xs text-text-secondary">
+              Notes are not linked to your account. Leave out account numbers and other sensitive details.
+            </p>
+          )}
         </form>
       </div>
     </div>

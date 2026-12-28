@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { CheckCircle2 } from 'lucide-react'
 
 export const metadata: Metadata = {
-  title: 'Sign In',
+  title: 'Your account',
   description: 'Sign in or create a free StackSmart account to access your financial tools.',
 }
 
@@ -12,13 +12,13 @@ export default function AuthLayout({
   children: React.ReactNode
 }) {
   return (
-    <div className="min-h-screen bg-background flex">
+    <div className="relative min-h-screen bg-background flex">
       {/* Left branding panel - hidden on mobile */}
       <div className="hidden lg:flex lg:w-1/2 relative overflow-hidden bg-surface items-center justify-center p-12">
         {/* Subtle lime gradient orb */}
         <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[500px] h-[500px] rounded-full bg-primary/5 blur-[120px]" />
         <div className="relative z-10 max-w-md">
-          <h1 className="font-serif text-5xl text-text-primary mb-4">StackSmart</h1>
+          <p className="font-serif text-5xl text-text-primary mb-4">StackSmart</p>
           <p className="text-xl text-text-secondary mb-8">Smart financial tools built for your future.</p>
           <div className="space-y-4">
             <div className="flex items-start gap-3">

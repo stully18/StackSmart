@@ -4,7 +4,10 @@ import { useAuth } from '@/app/context/AuthContext'
 import { useRouter } from 'next/navigation'
 import { useEffect } from 'react'
 import ProfileCard from './ProfileCard'
+import FinancialProfileCard from './FinancialProfileCard'
 import ChangePasswordForm from './ChangePasswordForm'
+import DeleteAccountCard from './DeleteAccountCard'
+import PageLoading from '@/components/PageLoading'
 
 export default function SettingsPage() {
   const { user, isLoading } = useAuth()
@@ -16,9 +19,7 @@ export default function SettingsPage() {
     }
   }, [user, isLoading, router])
 
-  if (isLoading) {
-    return <div className="text-text-muted">Loading...</div>
-  }
+  if (isLoading || !user) return <PageLoading />
 
   return (
     <main className="min-h-screen bg-background p-4 md:p-8">
@@ -27,7 +28,9 @@ export default function SettingsPage() {
 
         <div className="space-y-6">
           <ProfileCard />
+          <FinancialProfileCard />
           <ChangePasswordForm />
+          <DeleteAccountCard />
         </div>
       </div>
     </main>

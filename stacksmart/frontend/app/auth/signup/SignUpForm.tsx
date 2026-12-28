@@ -1,9 +1,11 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { signUp } from '@/lib/auth'
+import { rememberPendingEmail, signInWithGoogle, signUp } from '@/lib/auth'
+import { useAuth } from '@/app/context/AuthContext'
+import { AuthCard, authLinkClass, GoogleButton, Notice, SubmitButton, TextField } from '@/components/auth/AuthUI'
 
 type PasswordStrength = 'weak' | 'good' | 'strong'
 
@@ -13,8 +15,13 @@ export default function SignUpForm() {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const [isLoading, setIsLoading] = useState(false)
+  const [busy, setBusy] = useState<'email' | 'google' | null>(null)
   const router = useRouter()
+  const { user, isLoading } = useAuth()
+
+  useEffect(() => {
+    if (!isLoading && user) router.replace('/tools')
+  }, [isLoading, user, router])
 
   // Calculate password strength
   const getPasswordStrength = (pwd: string): PasswordStrength => {
@@ -85,7 +92,7 @@ export default function SignUpForm() {
 
     if (!email.trim()) {
       newErrors.email = 'Email is required'
-    } else if (!isValidEmail(email)) {
+    } else if (!isValidEmail(email.trim())) {
       newErrors.email = 'Please enter a valid email address'
     }
 
@@ -93,6 +100,8 @@ export default function SignUpForm() {
       newErrors.password = 'Password is required'
     } else if (password.length < 8) {
       newErrors.password = 'Password must be at least 8 characters'
+    } else if (password.length > 128) {
+      newErrors.password = 'Password must be 128 characters or fewer'
     }
 
     if (!confirmPassword) {
@@ -107,42 +116,29 @@ export default function SignUpForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!validateForm()) return
+
+    setBusy('email')
+    const address = email.trim()
+    const result = await signUp({ email: address, password, name: fullName.trim() })
+    if (result.error) {
+      setErrors({ submit: result.error })
+      setBusy(null)
+      return
+    }
+    // Neon emails a code. An address that already has an account gets the same
+    // answer, so this page never reveals who has signed up.
+    rememberPendingEmail(address)
+    router.push('/auth/verify')
+  }
+
+  const handleGoogle = async () => {
     setErrors({})
-    setIsLoading(true)
-
-    try {
-      if (!validateForm()) {
-        setIsLoading(false)
-        return
-      }
-
-      const result = await signUp({
-        email,
-        password,
-        fullName
-      })
-
-      if (result.error) {
-        setErrors({
-          submit: result.error instanceof Error ? result.error.message : 'Failed to create account'
-        })
-        setIsLoading(false)
-        return
-      }
-
-      if (result.user) {
-        // Logged-in immediately (e.g. email confirmation off); tools is the app home
-        if (result.session) {
-          router.push('/tools')
-        } else {
-          router.push('/')
-        }
-      }
-    } catch (err) {
-      setErrors({
-        submit: 'An unexpected error occurred'
-      })
-      setIsLoading(false)
+    setBusy('google')
+    const result = await signInWithGoogle()
+    if (result.error) {
+      setErrors({ submit: result.error })
+      setBusy(null)
     }
   }
 
@@ -151,140 +147,40 @@ export default function SignUpForm() {
     passwordStrength === 'weak' ? 'w-1/3' : passwordStrength === 'good' ? 'w-2/3' : 'w-full'
 
   return (
-    <div className="w-full max-w-md">
-      <div className="glass-card rounded-xl shadow-2xl shadow-black/60 p-8">
-        {/* Logo/Title */}
-        <div className="text-center mb-8">
-          <h1 className="text-4xl font-semibold tracking-tight text-text-primary mb-2">
-            StackSmart
-          </h1>
-          <p className="text-text-muted">Create your account</p>
-        </div>
-
-        {/* Submit Error Message */}
-        {errors.submit && (
-          <div className="mb-6 p-4 bg-surface border-l-4 border-destructive rounded-lg">
-            <p className="text-destructive text-sm font-medium">{errors.submit}</p>
-          </div>
-        )}
-
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Full Name Input */}
-          <div>
-            <label htmlFor="fullName" className="block text-sm font-medium text-text-secondary mb-2">
-              Full Name
-            </label>
-            <input
-              id="fullName"
-              type="text"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="John Doe"
-              className="w-full px-4 py-2 bg-surface-elevated/60 border border-border-subtle rounded-lg text-text-primary placeholder-text-muted focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-              disabled={isLoading}
-            />
-            {errors.fullName && (
-              <p className="text-destructive text-sm mt-1">{errors.fullName}</p>
-            )}
-          </div>
-
-          {/* Email Input */}
-          <div>
-            <label htmlFor="email" className="block text-sm font-medium text-text-secondary mb-2">
-              Email Address
-            </label>
-            <input
-              id="email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="w-full px-4 py-2 bg-surface-elevated/60 border border-border-subtle rounded-lg text-text-primary placeholder-text-muted focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-              disabled={isLoading}
-            />
-            {errors.email && (
-              <p className="text-destructive text-sm mt-1">{errors.email}</p>
-            )}
-          </div>
-
-          {/* Password Input */}
-          <div>
-            <label htmlFor="password" className="block text-sm font-medium text-text-secondary mb-2">
-              Password
-            </label>
-            <input
-              id="password"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter your password"
-              className="w-full px-4 py-2 bg-surface-elevated/60 border border-border-subtle rounded-lg text-text-primary placeholder-text-muted focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-              disabled={isLoading}
-            />
-            {errors.password && (
-              <p className="text-destructive text-sm mt-1">{errors.password}</p>
-            )}
-
-            {/* Password Strength Indicator */}
-            {password && (
-              <div className="mt-3">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-medium text-text-muted">Password strength:</span>
-                  <span className={`text-xs font-semibold ${strengthLabel}`}>{strength}</span>
-                </div>
-                <div className="w-full bg-surface-elevated rounded-full h-1.5 overflow-hidden">
-                  <div
-                    className={`h-full ${getStrengthColor()} transition-all duration-300 ${strengthWidth}`}
-                  />
-                </div>
+    <AuthCard title="Create your account" subtitle="Free to use. No bank login needed.">
+      {errors.submit && <Notice kind="error">{errors.submit}</Notice>}
+      <GoogleButton busy={busy === 'google'} disabled={busy !== null} onClick={handleGoogle} />
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        <TextField label="Full Name" id="fullName" autoComplete="name" placeholder="John Doe" error={errors.fullName}
+          value={fullName} onChange={(e) => setFullName(e.target.value)} disabled={busy !== null} />
+        <TextField label="Email Address" id="email" type="email" autoComplete="email" placeholder="you@example.com" error={errors.email}
+          value={email} onChange={(e) => setEmail(e.target.value)} disabled={busy !== null} />
+        <div>
+          <TextField label="Password" id="password" type="password" autoComplete="new-password" placeholder="Enter your password" error={errors.password}
+            value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy !== null} />
+          {password && (
+            <div className="mt-3">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-medium text-text-secondary">Password strength:</span>
+                <span className={`text-xs font-semibold ${strengthLabel}`}>{strength}</span>
               </div>
-            )}
-          </div>
-
-          {/* Confirm Password Input */}
-          <div>
-            <label htmlFor="confirmPassword" className="block text-sm font-medium text-text-secondary mb-2">
-              Confirm Password
-            </label>
-            <input
-              id="confirmPassword"
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Confirm your password"
-              className="w-full px-4 py-2 bg-surface-elevated/60 border border-border-subtle rounded-lg text-text-primary placeholder-text-muted focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 transition-all"
-              disabled={isLoading}
-            />
-            {errors.confirmPassword && (
-              <p className="text-destructive text-sm mt-1">{errors.confirmPassword}</p>
-            )}
-          </div>
-
-          {/* Submit Button */}
-          <button
-            type="submit"
-            aria-busy={isLoading}
-            disabled={isLoading}
-            className="w-full px-4 py-2 btn-gradient text-gray-900 font-semibold rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/50 disabled:bg-surface-elevated disabled:text-text-muted disabled:cursor-not-allowed disabled:bg-none transition-colors active:scale-[0.98]"
-          >
-            {isLoading ? 'Creating account...' : 'Sign Up'}
-          </button>
-        </form>
-
-        {/* Sign In Link */}
-        <div className="mt-6 text-center">
-          <p className="text-text-muted">
-            Already have an account?{' '}
-            <Link
-              href="/auth/login"
-              className="text-primary hover:text-primary-hover font-semibold transition-colors"
-            >
-              Sign in
-            </Link>
-          </p>
+              <div className="w-full bg-surface-elevated rounded-full h-1.5 overflow-hidden">
+                <div className={`h-full ${getStrengthColor()} transition-all duration-300 ${strengthWidth}`} />
+              </div>
+            </div>
+          )}
         </div>
-      </div>
-    </div>
+        <TextField label="Confirm Password" id="confirmPassword" type="password" autoComplete="new-password" placeholder="Confirm your password" error={errors.confirmPassword}
+          value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} disabled={busy !== null} />
+        <SubmitButton busy={busy === 'email'} busyText="Creating account...">Sign Up</SubmitButton>
+      </form>
+      <p className="mt-4 text-center text-xs text-text-secondary">
+        By signing up you agree to the <Link href="/terms" className="underline hover:text-text-primary">Terms</Link> and{' '}
+        <Link href="/privacy" className="underline hover:text-text-primary">Privacy Policy</Link>.
+      </p>
+      <p className="mt-6 text-center text-text-secondary">
+        Already have an account? <Link href="/auth/login" className={authLinkClass}>Sign in</Link>
+      </p>
+    </AuthCard>
   )
 }
