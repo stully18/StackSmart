@@ -113,6 +113,11 @@ create index if not exists app_events_user_id_occurred_at_idx
   on public.app_events (user_id, occurred_at desc);
 create index if not exists app_events_occurred_at_idx
   on public.app_events (occurred_at);
+-- One daily_visit per user per UTC day. The API inserts with a plain ON CONFLICT DO NOTHING.
+-- Deleted users have a null user_id, and nulls never clash, so their old visits are kept.
+create unique index if not exists app_events_one_daily_visit
+  on public.app_events (user_id, ((occurred_at at time zone 'UTC')::date))
+  where event_type = 'daily_visit';
 
 create or replace trigger financial_profiles_set_updated_at
   before update on public.financial_profiles

@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from typing import List, Optional, Literal
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from uuid import UUID
 
@@ -14,15 +15,17 @@ class LoanType(str, Enum):
 
 
 class LoanData(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     loan_type: LoanType = Field(default=LoanType.STUDENT_LOAN, description="Type of loan")
-    loan_name: str = Field(default="Student Loan", description="Name of the loan")
-    principal: float = Field(..., gt=0, description="Loan principal amount / amount owed")
+    loan_name: str = Field(default="Student Loan", max_length=120, description="Name of the loan")
+    principal: float = Field(..., gt=0, le=1e12, description="Loan principal amount / amount owed")
     interest_rate: float = Field(..., ge=0, le=1, description="Annual interest rate as decimal (e.g., 0.09)")
-    minimum_payment: float = Field(..., gt=0, description="Minimum monthly payment")
-    term_months: Optional[int] = Field(default=None, gt=0, description="Loan term in months (optional)")
+    minimum_payment: float = Field(..., gt=0, le=1e9, description="Minimum monthly payment")
+    term_months: Optional[int] = Field(default=None, gt=0, le=1200, description="Loan term in months (optional)")
 
 
 class MarketAssumptions(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     expected_annual_return: float = Field(default=0.10, ge=0, le=1, description="Expected annual return as decimal")
     volatility: float = Field(default=0.15, ge=0, le=1, description="Standard deviation of returns")
     risk_free_rate: float = Field(default=0.04, ge=0, le=1, description="Risk-free rate")
@@ -58,8 +61,9 @@ class OptimizationResult(BaseModel):
 
 
 class OptimizationRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     loan: LoanData
-    monthly_budget: float = Field(..., gt=0, description="Monthly spare cash available")
+    monthly_budget: float = Field(..., gt=0, le=1e9, description="Monthly spare cash available")
     months_until_graduation: int = Field(default=48, gt=0, le=120, description="Months until graduation")
     market_assumptions: MarketAssumptions = Field(default_factory=MarketAssumptions)
 
@@ -77,8 +81,9 @@ class DebtRecommendation(BaseModel):
 
 
 class MultiLoanOptimizationRequest(BaseModel):
-    loans: List[LoanData] = Field(..., min_length=1, description="List of all loans")
-    monthly_budget: float = Field(..., gt=0, description="Total spare cash per month")
+    model_config = ConfigDict(allow_inf_nan=False)
+    loans: List[LoanData] = Field(..., min_length=1, max_length=50, description="List of all loans")
+    monthly_budget: float = Field(..., gt=0, le=1e9, description="Total spare cash per month")
     months_until_graduation: int = Field(default=60, gt=0, le=120, description="Timeline for projections only (default: 60 months = 5 years)")
     market_assumptions: MarketAssumptions = Field(default_factory=MarketAssumptions)
 
@@ -146,6 +151,12 @@ class SimplePlanRequest(BaseModel):
     monthly_investment_amount: float = Field(ge=0.01, le=1e9)
     risk_tolerance: RiskTolerance
     goal: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("monthly_investment_amount")
+    @classmethod
+    def whole_cents(cls, value):
+        # The database stores cents, so generate from the same amount.
+        return float(Decimal(str(value)).quantize(Decimal("0.01"), ROUND_HALF_UP))
 
     @field_validator("goal")
     @classmethod
@@ -299,6 +310,10 @@ class SavedDataInput(BaseModel):
 
 class UsernameRequest(SavedDataInput):
     username: str = Field(pattern=r"^[A-Za-z0-9_]{3,20}$")
+
+
+class DeleteAccountRequest(SavedDataInput):
+    user_id: UUID
 
 
 class MeResponse(BaseModel):

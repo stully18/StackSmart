@@ -334,3 +334,10 @@ def test_us_stock_reference_is_weighted_not_a_flat_portfolio_forecast(provider):
         for _ in range(36):
             balance = balance * (1 + Decimal('0.0775') / 12) + 300
     assert plan.projection.goal_point.balance == float(round(balance, 2))
+
+
+def test_monthly_split_uses_the_rule_shared_with_plan_history():
+    split = ai.split_monthly_amount
+    assert split(333.33, {"VOO": 60, "VXUS": 20, "BND": 20}) == {"VOO": 200.00, "BND": 66.67, "VXUS": 66.66}
+    assert split(0.01, {"VOO": 60, "VXUS": 20, "BND": 20}) == {"VOO": 0.01, "BND": 0, "VXUS": 0}
+    assert split(250, {"VOO": 100}) == {"VOO": 250}

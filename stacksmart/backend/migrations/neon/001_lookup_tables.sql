@@ -55,6 +55,7 @@ insert into public.event_types (code, display_name) values
   ('account_created', 'Account created'),
   ('sign_in', 'Signed in'),
   ('sign_out', 'Signed out'),
+  ('daily_visit', 'Daily visit'),
   ('loan_added', 'Loan added'),
   ('loan_removed', 'Loan removed'),
   ('loan_saved', 'Loan saved'),

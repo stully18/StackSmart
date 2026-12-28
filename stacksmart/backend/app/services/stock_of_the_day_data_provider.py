@@ -136,8 +136,18 @@ def get_analyst_revision_counts(ticker: str) -> Tuple[int, int]:
 
 # ============= Price/volume history (yfinance) =============
 
+class PriceHistoryUnavailableError(Exception):
+    """The provider returned no prices."""
+
+
 def _fetch_price_history_raw(ticker: str, period: str) -> Dict:
     df = yf.download(ticker, period=period, progress=False, multi_level_index=False)
+    if not df.empty:
+        df = df.dropna(subset=["Close"])
+    if df.empty:
+        # Yahoo answers a temporary failure with an empty table. Raising keeps it
+        # out of the cache, where it would hide the real prices for a day.
+        raise PriceHistoryUnavailableError(f"Yahoo returned no prices for {ticker}")
     records = [
         {"date": date.isoformat(), "close": float(row["Close"]), "volume": float(row["Volume"])}
         for date, row in df.iterrows()
@@ -147,6 +157,7 @@ def _fetch_price_history_raw(ticker: str, period: str) -> Dict:
 
 def get_price_history(ticker: str, period: str = "3mo", force_refresh: bool = False) -> pd.DataFrame:
     """Daily OHLCV (Close/Volume only) for a ticker, via a daily-TTL cache.
+    Raises rather than returning an empty history.
 
     `force_refresh=True` bypasses the cache read (see get_cached_or_fetch).
     The EOD backfill job needs this: the morning job populates this same
@@ -164,7 +175,7 @@ def get_price_history(ticker: str, period: str = "3mo", force_refresh: bool = Fa
 
     records = raw.get("records", [])
     if not records:
-        return pd.DataFrame(columns=["Close", "Volume"])
+        raise PriceHistoryUnavailableError(f"No stored prices for {ticker}")
 
     df = pd.DataFrame(records)
     df["date"] = pd.to_datetime(df["date"])

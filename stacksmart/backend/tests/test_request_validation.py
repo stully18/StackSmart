@@ -33,12 +33,16 @@ PROFILE = {"monthly_budget": 1, "current_savings": 1, "has_emergency_fund": Fals
     ("put", f"/api/loans/{uuid4()}", {**LOAN, "interest_rate_percent": 101}),
     ("put", f"/api/loans/{uuid4()}", {**LOAN, "user_id": str(uuid4())}),
     ("put", "/api/loans/not-a-uuid", LOAN),
+    ("delete", "/api/me", None),
+    ("delete", "/api/me", {}),
+    ("delete", "/api/me", {"user_id": "not-a-uuid"}),
     ("post", "/api/events", {"event_type": "account_created"}),
+    ("post", "/api/events", {"event_type": "daily_visit"}),
     ("post", "/api/events", {"event_type": "sign_in", "metadata": {"email": "a@example.com"}}),
     ("post", "/api/feedback", {"source": "x", "reaction": "love"}),
 ])
 def test_invalid_input_gets_one_sentence_that_does_not_echo_values(client, issuer, method, path, body):
-    response = getattr(client, method)(path, json=body, headers=issuer.headers())
+    response = client.request(method.upper(), path, json=body, headers=issuer.headers())
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert isinstance(detail, str) and "example.com" not in detail

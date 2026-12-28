@@ -2,20 +2,37 @@
 -- security_invoker makes each view obey the caller's row-level security.
 begin;
 
+-- Dollar amounts always add up to the plan's monthly_amount, to the cent. Same rule as the plan
+-- generator in ai_financial_planner.py; change both together. Largest percentage first, then
+-- ticker: each fund gets its share rounded half up, capped at what is left, and the last fund
+-- gets whatever remains.
 create or replace view public.plan_allocation_details
 with (security_invoker = true) as
-select a.plan_id,
-       a.ticker,
+with shares as (
+  select a.plan_id, a.ticker, a.percentage, a.reason, a.price_at_recommendation,
+         p.monthly_amount as plan_amount,
+         sum(round(p.monthly_amount * a.percentage / 100, 2)) over running as running_share,
+         round(p.monthly_amount * a.percentage / 100, 2) as share,
+         row_number() over running as position,
+         count(*) over (partition by a.plan_id) as fund_count
+  from public.plan_allocations a
+  join public.plans p on p.plan_id = a.plan_id
+  window running as (partition by a.plan_id order by a.percentage desc, a.ticker collate "C"
+                     rows between unbounded preceding and current row)
+)
+select s.plan_id,
+       s.ticker,
        f.name,
        f.category,
        f.expense_ratio,
-       a.percentage,
-       round(p.monthly_amount * a.percentage / 100, 2) as monthly_amount,
-       a.reason,
-       a.price_at_recommendation
-from public.plan_allocations a
-join public.plans p on p.plan_id = a.plan_id
-join public.funds f on f.ticker = a.ticker;
+       s.percentage,
+       case when s.position = s.fund_count then s.plan_amount
+            else least(s.plan_amount, s.running_share) end
+         - least(s.plan_amount, s.running_share - s.share) as monthly_amount,
+       s.reason,
+       s.price_at_recommendation
+from shares s
+join public.funds f on f.ticker = s.ticker;
 
 -- weight is the rescaled weight: factors with no data get 0 and the rest grow to fill the total.
 create or replace view public.stock_pick_factor_scores

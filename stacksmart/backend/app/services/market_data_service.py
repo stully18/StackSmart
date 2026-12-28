@@ -16,6 +16,18 @@ BASE_URL = 'https://www.alphavantage.co/query'
 # Cache to reduce API calls
 _cache = {}
 _cache_duration = 3600  # 1 hour cache
+_fallback_duration = 300  # retry a failed provider after 5 minutes
+
+
+def _remember_fallback(cache_key: str, fallback: Dict) -> Dict:
+    """Without this, every request during an outage repeats the slow failing calls."""
+    _cache[cache_key] = (fallback, time.time() - _cache_duration + _fallback_duration)
+    return fallback
+
+
+def _is_cached(ticker: str) -> bool:
+    keys = (f"quote_{ticker}", f"returns_{ticker}")
+    return all(key in _cache and time.time() - _cache[key][1] < _cache_duration for key in keys)
 
 
 def get_stock_quote(ticker: str) -> Dict:
@@ -53,7 +65,7 @@ def get_stock_quote(ticker: str) -> Dict:
 
         if 'Global Quote' not in data or not data['Global Quote']:
             # Fallback to mock data if API limit reached
-            return _get_mock_quote(ticker)
+            return _remember_fallback(cache_key, _get_mock_quote(ticker))
 
         quote = data['Global Quote']
 
@@ -74,7 +86,7 @@ def get_stock_quote(ticker: str) -> Dict:
     except Exception as e:
         print(f"[ERROR] Failed to fetch quote for {ticker}: {str(e)}")
         # Return mock data as fallback
-        return _get_mock_quote(ticker)
+        return _remember_fallback(cache_key, _get_mock_quote(ticker))
 
 
 def get_historical_returns(ticker: str) -> Dict:
@@ -111,13 +123,13 @@ def get_historical_returns(ticker: str) -> Dict:
 
         if 'Monthly Time Series' not in data:
             # Fallback to historical averages
-            return _get_mock_returns(ticker)
+            return _remember_fallback(cache_key, _get_mock_returns(ticker))
 
         time_series = data['Monthly Time Series']
         dates = sorted(time_series.keys(), reverse=True)
 
         if not dates:
-            return _get_mock_returns(ticker)
+            return _remember_fallback(cache_key, _get_mock_returns(ticker))
 
         # Get current price
         current_price = float(time_series[dates[0]]['4. close'])
@@ -155,7 +167,7 @@ def get_historical_returns(ticker: str) -> Dict:
 
     except Exception as e:
         print(f"[ERROR] Failed to fetch historical returns for {ticker}: {str(e)}")
-        return _get_mock_returns(ticker)
+        return _remember_fallback(cache_key, _get_mock_returns(ticker))
 
 
 def get_dividend_yield(ticker: str) -> float:
@@ -224,9 +236,11 @@ def get_multiple_etf_data(tickers: list) -> Dict[str, Dict]:
     """
     result = {}
     for ticker in tickers:
+        cached = _is_cached(ticker)
         result[ticker] = get_etf_details(ticker)
-        # Respect API rate limits (5 calls/minute for free tier)
-        time.sleep(0.5)
+        if not cached:
+            # Respect API rate limits (5 calls/minute for free tier)
+            time.sleep(0.5)
 
     return result
 

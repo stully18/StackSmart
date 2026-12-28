@@ -5,11 +5,14 @@ here it's patched to just call through to fetch_fn so we can verify the
 parsing/shaping logic on top of it in isolation.
 """
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
+import pandas as pd
 import pytest
 
-from app.services import stock_of_the_day_data_provider as provider
+from app.services import db, stock_of_the_day_data_provider as provider
+from app.services.market_data_cache_service import get_cached_or_fetch as real_get_cached_or_fetch
 
 
 @pytest.fixture(autouse=True)
@@ -128,10 +131,35 @@ class TestGetPriceHistory:
         assert len(df) == 2
         assert df["Close"].iloc[-1] == pytest.approx(101.5)
 
-    def test_empty_records_returns_empty_dataframe(self, monkeypatch):
-        monkeypatch.setattr(provider, "_fetch_price_history_raw", lambda ticker, period: {"records": []})
+    @pytest.mark.parametrize("history", [
+        pd.DataFrame(),
+        pd.DataFrame({"Close": [float("nan")], "Volume": [0.0]}, index=pd.DatetimeIndex(["2026-07-10"])),
+    ])
+    def test_empty_yahoo_answer_raises_and_is_never_cached(self, monkeypatch, history):
+        writes = []
 
-        df = provider.get_price_history("AAPL")
+        @contextmanager
+        def transaction(user_id=None):
+            class Connection:
+                def execute(self, query, params):
+                    if "INSERT" in query:
+                        writes.append(params)
+                    return self
 
-        assert df.empty
-        assert list(df.columns) == ["Close", "Volume"]
+                def fetchone(self):
+                    return None
+            yield Connection()
+
+        monkeypatch.setattr(db, "transaction", transaction)
+        monkeypatch.setattr(provider, "get_cached_or_fetch", real_get_cached_or_fetch)
+        monkeypatch.setattr(provider.yf, "download", lambda *a, **k: history)
+
+        with pytest.raises(Exception, match="no prices for SPY"):
+            provider.get_price_history("SPY")
+        assert writes == []
+
+        # The next attempt gets the real prices straight away.
+        good = pd.DataFrame({"Close": [600.0], "Volume": [10.0]}, index=pd.DatetimeIndex(["2026-07-10"]))
+        monkeypatch.setattr(provider.yf, "download", lambda *a, **k: good)
+        assert list(provider.get_price_history("SPY")["Close"]) == [600.0]
+        assert len(writes) == 1

@@ -75,11 +75,12 @@ def complete_plan(user_id: str, plan_id: UUID, plan: PersonalizedPlanResult) -> 
 
 
 def fail_plan(user_id: str, plan_id: UUID, error_code: str) -> None:
-    """`error_code` must be a known category, never exception text, which could hold user data."""
+    """`error_code` must be a known category, never exception text, which could hold user data.
+    The goal is the user's own words and a failed plan has no use for it, so it is erased."""
     with db.transaction(user_id) as conn:
         conn.execute(
             """
-            UPDATE plans SET status = 'failed', error_code = %s, completed_at = now()
+            UPDATE plans SET status = 'failed', error_code = %s, goal_text = NULL, completed_at = now()
             WHERE plan_id = %s AND user_id = %s AND status = 'pending'
             """,
             (error_code, plan_id, user_id),

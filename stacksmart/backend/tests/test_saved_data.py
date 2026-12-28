@@ -44,7 +44,33 @@ class TestAccount:
             response = user.get("/api/me")
             assert response.status_code == 200
             assert response.json() == {"user_id": user.user_id, "username": None, "is_admin": False}
+        # Two requests on one UTC day are one visit.
+        assert _events(owner, user.user_id) == ["account_created", "daily_visit"]
+
+    def test_unrecorded_visit_does_not_break_the_page(self, api, make_user, owner, monkeypatch):
+        user, real_transaction, opened = api(make_user()), db.transaction, []
+
+        def second_fails(user_id=None):
+            opened.append(user_id)
+            if len(opened) == 2:
+                raise psycopg.OperationalError("connection lost")
+            return real_transaction(user_id)
+
+        monkeypatch.setattr(db, "transaction", second_fails)
+        assert user.get("/api/me").status_code == 200
         assert _events(owner, user.user_id) == ["account_created"]
+
+    def test_a_stale_tab_cannot_delete_another_account(self, api, make_user, owner):
+        shown, signed_in = api(make_user()), api(make_user())
+        for user in (shown, signed_in):
+            user.put(f"/api/loans/{uuid4()}", json=LOAN)
+        # The tab still shows one account, but the browser's session is now the other one.
+        response = signed_in.delete("/api/me", json={"user_id": shown.user_id})
+        assert response.status_code == 409 and isinstance(response.json()["detail"], str)
+        assert signed_in.delete("/api/me").status_code == 422
+        for user in (shown, signed_in):
+            assert len(user.get("/api/loans").json()["loans"]) == 1
+            assert owner.execute('SELECT count(*) FROM neon_auth."user" WHERE id = %s', (user.user_id,)).fetchone()[0] == 1
 
     def test_username_is_unique_ignoring_case(self, api, make_user):
         first, second = api(make_user()), api(make_user())
@@ -65,7 +91,7 @@ class TestAccount:
             "SELECT event_id FROM app_events WHERE user_id = %s", (user.user_id,))]
         assert event_ids
 
-        assert user.delete("/api/me").json() == {"deleted": True}
+        assert user.delete_account().json() == {"deleted": True}
         for table in ("users", "loans", "financial_profiles", "plans"):
             count = owner.execute(f"SELECT count(*) FROM {table} WHERE user_id = %s", (user.user_id,)).fetchone()[0]
             assert count == 0, table
@@ -75,7 +101,7 @@ class TestAccount:
         ).fetchone()[0] == len(event_ids)
 
         # A repeat succeeds; the unexpired token cannot bring the account back.
-        assert user.delete("/api/me").status_code == 200
+        assert user.delete_account().status_code == 200
         assert user.get("/api/me").status_code == 401
         assert user.put(f"/api/loans/{uuid4()}", json=LOAN).status_code == 401
         assert user.post(
@@ -102,10 +128,10 @@ class TestAccount:
                 raise error
 
         monkeypatch.setattr(db, "transaction", FailsAtTheEnd)
-        assert user.delete("/api/me").status_code == 503
+        assert user.delete_account().status_code == 503
         monkeypatch.setattr(db, "transaction", real_transaction)
         assert [loan["loan_id"] for loan in user.get("/api/loans").json()["loans"]] == [str(loan_id)]
-        assert user.delete("/api/me").status_code == 200
+        assert user.delete_account().status_code == 200
 
 
 class TestProfile:
@@ -226,10 +252,31 @@ class TestPlans:
             raise ai_financial_planner.AIPlanError("Too slow.", 504, "timeout")
         monkeypatch.setattr(ai_financial_planner, "generate_ai_financial_plan", fail)
         user = api(make_user())
-        assert self._generate(user).status_code == 504
+        assert self._generate(user, goal="$40k for a private reason").status_code == 504
         assert user.get("/api/plans").json() == {"plans": []}
-        assert owner.execute("SELECT status, error_code FROM plans WHERE user_id = %s", (user.user_id,)).fetchall() == [
-            ("failed", "timeout")]
+        assert owner.execute(
+            "SELECT status, error_code, goal_text FROM plans WHERE user_id = %s", (user.user_id,)
+        ).fetchall() == [("failed", "timeout", None)]
+
+    @pytest.mark.parametrize("amount", [333.33, 0.01, 0.05, 100.01, 333.335, 1e9])
+    @pytest.mark.parametrize("percentages", [
+        {"VOO": 60, "VXUS": 20, "BND": 20}, {"VXUS": 33.33, "VOO": 33.34, "BND": 33.33},
+        {"SGOV": 12.34567, "VOO": 87.65433}, {"BND": 50, "VOO": 50}, {"VOO": 100},
+    ])
+    def test_history_matches_the_generated_dollars_to_the_cent(self, api, make_user, monkeypatch, amount, percentages):
+        proposed = [ai_financial_planner.ProposedETF(ticker=t, percentage=p, reason="r") for t, p in percentages.items()]
+        def generate(request):
+            plan = ai_financial_planner._baseline(request)
+            ai_financial_planner._apply_allocation(plan, request, proposed)
+            return plan
+        monkeypatch.setattr(ai_financial_planner, "generate_ai_financial_plan", generate)
+        user = api(make_user())
+        generated = user.post("/api/plan/generate", json={
+            "monthly_investment_amount": amount, "risk_tolerance": "moderate"}).json()
+        saved = user.get(f"/api/plans/{generated['plan_id']}").json()
+        as_dict = lambda rows: {row["ticker"]: (row["percentage"], row["monthly_amount"]) for row in rows}
+        assert as_dict(saved["allocations"]) == as_dict(generated["target_allocation"])
+        assert round(sum(row["monthly_amount"] for row in saved["allocations"]), 2) == saved["monthly_amount"]
 
     def test_savings_plan_is_one_hysa_row(self, api, make_user):
         user = api(make_user())

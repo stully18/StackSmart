@@ -78,12 +78,10 @@ def _compute_prices(
     ticker: str, pick_date: date, spy_closes: pd.Series
 ) -> Optional[Dict[int, Tuple[Optional[float], Optional[float]]]]:
     """(pick price, SPY price) per horizon: 0 is the pick day, then each window
-    that is due. None when nothing is due or prices are unavailable."""
-    try:
-        ticker_closes = get_price_history(ticker, period="3mo", force_refresh=True)["Close"]
-    except Exception as e:
-        print(f"[ERROR] Backfill: price history fetch failed for {ticker}: {str(e)}")
-        return None
+    that is due. None when nothing is due. Raises when the ticker has no prices."""
+    ticker_closes = get_price_history(ticker, period="3mo", force_refresh=True)["Close"]
+    if ticker_closes.empty:
+        raise ValueError("empty price history")
 
     pick_day_closes = ticker_closes[ticker_closes.index.date <= pick_date]
     spy_pick_day_closes = spy_closes[spy_closes.index.date <= pick_date]
@@ -120,6 +118,7 @@ def run(as_of: Optional[date] = None) -> int:
     spy_closes = get_price_history("SPY", period="3mo", force_refresh=True)["Close"]
 
     written = 0
+    skipped = []
 
     for pick in picks:
         pick_date = pick["pick_date"]
@@ -128,7 +127,12 @@ def run(as_of: Optional[date] = None) -> int:
         if pick["complete"]:
             continue  # fully backfilled already
 
-        prices = _compute_prices(pick["ticker"], pick_date, spy_closes)
+        try:
+            prices = _compute_prices(pick["ticker"], pick_date, spy_closes)
+        except Exception as e:
+            print(f"[ERROR] Backfill: no price history for {pick['ticker']}: {type(e).__name__}: {str(e)}")
+            skipped.append(f"{pick['ticker']} ({pick_date})")
+            continue
         if prices is None:
             continue
 
@@ -137,8 +141,11 @@ def run(as_of: Optional[date] = None) -> int:
             written += 1
         except Exception as e:
             print(f"[ERROR] Backfill: failed to write prices for {pick_date}: {str(e)}")
+            skipped.append(f"{pick['ticker']} ({pick_date})")
 
     print(f"[INFO] EOD backfill: wrote prices for {written} pick(s) as of {as_of}.")
+    if skipped:
+        print(f"[WARN] EOD backfill: skipped {len(skipped)} pick(s), to retry next run: {', '.join(skipped)}")
     return written
 
 

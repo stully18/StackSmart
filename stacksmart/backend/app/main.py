@@ -4,16 +4,17 @@ from typing import Any, Dict, List
 from uuid import UUID
 
 import psycopg
+from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.services.optimization_engine import calculate_optimization_path
 from app.models.schemas import (
+    DeleteAccountRequest,
     EventRequest,
     FeedbackRequest,
     FinancialProfile,
@@ -32,6 +33,13 @@ from app.services import account_service, ai_financial_planner, db, loan_service
 from app.services import investment_planner
 from app.services import multi_loan_optimizer
 from app.middleware.auth import verify_user_token
+from app.middleware.limits import BodySizeLimitMiddleware, limit_public_requests
+
+# Slow outside calls on public routes get one thread each. Extra requests wait
+# without holding a thread, then use the cached answer, so a slow provider
+# cannot use up the thread pool that every other route depends on.
+YAHOO_THREAD = CapacityLimiter(1)
+ALPHA_VANTAGE_THREAD = CapacityLimiter(1)
 
 
 @asynccontextmanager
@@ -47,8 +55,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Routes whose 422 responses are one plain sentence. The default handler echoes
-# the submitted values, which here are personal financial data.
+# Routes whose 422 responses are one plain sentence.
 SAVED_DATA_PATHS = ("/api/me", "/api/profile", "/api/loans", "/api/plans", "/api/events", "/api/feedback")
 
 
@@ -66,7 +73,9 @@ async def planning_validation_error_handler(request: Request, exc: RequestValida
         })
         detail = f"Check these fields: {', '.join(fields)}." if fields else "The request is not valid."
         return JSONResponse(status_code=422, content={"detail": detail})
-    return await request_validation_exception_handler(request, exc)
+    # FastAPI's default also returns the submitted values, which fails on NaN and infinity.
+    errors = [{"type": error["type"], "loc": error["loc"], "msg": error["msg"]} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 @app.exception_handler(account_service.AccountGoneError)
@@ -102,6 +111,8 @@ _frontend_url = os.getenv("FRONTEND_URL")
 if _frontend_url:
     _cors_origins.append(_frontend_url)
 
+# CORS is added last so it wraps this one and a 413 still reaches the browser.
+app.add_middleware(BodySizeLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -138,8 +149,8 @@ async def health_check():
     }
 
 
-@app.post("/api/optimize", response_model=OptimizationResult)
-async def optimize_financial_path(request: OptimizationRequest):
+@app.post("/api/optimize", response_model=OptimizationResult, dependencies=[Depends(limit_public_requests)])
+def optimize_financial_path(request: OptimizationRequest):
     """
     Calculate optimal financial path: debt repayment vs investing.
 
@@ -164,8 +175,10 @@ async def optimize_financial_path(request: OptimizationRequest):
         raise HTTPException(status_code=500, detail="An internal error occurred.")
 
 
-@app.post("/api/optimize-multi-loan", response_model=MultiLoanOptimizationResult)
-async def optimize_multi_loan(request: MultiLoanOptimizationRequest):
+@app.post(
+    "/api/optimize-multi-loan", response_model=MultiLoanOptimizationResult, dependencies=[Depends(limit_public_requests)]
+)
+def optimize_multi_loan(request: MultiLoanOptimizationRequest):
     """
     Optimize allocation across multiple loans vs investing.
 
@@ -204,12 +217,13 @@ async def optimize_multi_loan(request: MultiLoanOptimizationRequest):
 # ============= Investment Planning Endpoints =============
 
 class CreateInvestmentPlanRequest(BaseModel):
-    total_portfolio_value: float
+    model_config = ConfigDict(allow_inf_nan=False)
+    total_portfolio_value: float = Field(le=1e12)
     risk_tolerance: int  # 1-10
-    monthly_contribution: float = 0
+    monthly_contribution: float = Field(default=0, ge=0, le=1e9)
 
 
-@app.post("/api/investments/create-plan")
+@app.post("/api/investments/create-plan", dependencies=[Depends(limit_public_requests)])
 async def create_investment_plan(request: CreateInvestmentPlanRequest):
     """
     Generate a personalized investment plan based on portfolio value and risk tolerance.
@@ -230,10 +244,12 @@ async def create_investment_plan(request: CreateInvestmentPlanRequest):
 
         print(f"[DEBUG] Creating investment plan with risk tolerance {request.risk_tolerance}")
 
-        plan = investment_planner.generate_investment_plan(
+        plan = await to_thread.run_sync(
+            investment_planner.generate_investment_plan,
             request.total_portfolio_value,
             request.risk_tolerance,
-            request.monthly_contribution
+            request.monthly_contribution,
+            limiter=ALPHA_VANTAGE_THREAD,
         )
 
         print(f"[DEBUG] Plan created - {plan['risk_profile']} profile with {len(plan['recommendations'])} recommendations")
@@ -249,67 +265,9 @@ async def create_investment_plan(request: CreateInvestmentPlanRequest):
 
 # ============= Market Data Endpoints =============
 
-from app.services import market_data_service, market_data_fetcher, personalized_planner
+from app.services import market_data_fetcher
 
-class GetMarketDataRequest(BaseModel):
-    ticker: str
-
-class GetMultipleMarketDataRequest(BaseModel):
-    tickers: list
-
-
-@app.post("/api/market/quote")
-async def get_stock_quote(request: GetMarketDataRequest):
-    """
-    Get current stock/ETF price and daily change.
-
-    Example: {"ticker": "VOO"}
-    """
-    try:
-        quote = market_data_service.get_stock_quote(request.ticker.upper())
-        return quote
-    except Exception as e:
-        print(f"[ERROR] Stock quote fetch failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.post("/api/market/etf-details")
-async def get_etf_details(request: GetMarketDataRequest):
-    """
-    Get comprehensive ETF data: price, returns, dividend yield, expense ratio.
-
-    Perfect for displaying complete investment information.
-    """
-    try:
-        print(f"[DEBUG] Fetching market data for {request.ticker}...")
-        details = market_data_service.get_etf_details(request.ticker.upper())
-        print("[INFO] ETF details fetched")
-        return details
-    except Exception as e:
-        print(f"[ERROR] Market data fetch failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.post("/api/market/batch-etf-data")
-async def get_multiple_etf_data(request: GetMultipleMarketDataRequest):
-    """
-    Batch fetch market data for multiple ETFs.
-
-    Example: {"tickers": ["VOO", "VXUS", "BND"]}
-
-    Returns dict with ticker as key and full details as value.
-    """
-    try:
-        print(f"[DEBUG] Fetching batch market data for {len(request.tickers)} tickers...")
-        data = market_data_service.get_multiple_etf_data(request.tickers)
-        print(f"[DEBUG] Batch fetch complete")
-        return data
-    except Exception as e:
-        print(f"[ERROR] Batch market data fetch failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.get("/api/market/voo-live")
+@app.get("/api/market/voo-live", dependencies=[Depends(limit_public_requests)])
 async def get_voo_live_data():
     """
     Get live VOO (S&P 500 ETF) market data.
@@ -327,56 +285,11 @@ async def get_voo_live_data():
     """
     try:
         print("[DEBUG] Fetching live VOO market data...")
-        data = market_data_fetcher.get_voo_live_data()
+        data = await to_thread.run_sync(market_data_fetcher.get_voo_live_data, limiter=YAHOO_THREAD)
         print("[INFO] VOO live data fetched")
         return data
     except Exception as e:
         print(f"[ERROR] VOO live data fetch failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.get("/api/market/sp500-performance")
-async def get_sp500_performance():
-    """
-    Get S&P 500 index performance data.
-
-    Returns:
-    - 1-year return
-    - Historical average return
-    - Last updated timestamp
-    """
-    try:
-        print("[DEBUG] Fetching S&P 500 performance data...")
-        data = market_data_fetcher.get_sp500_performance()
-        print("[INFO] S&P 500 performance data fetched")
-        return data
-    except Exception as e:
-        print(f"[ERROR] S&P 500 performance fetch failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.get("/api/market/etf/{ticker}")
-async def get_etf_data(ticker: str):
-    """
-    Get detailed market data for a specific ETF.
-
-    Returns:
-    - Current price
-    - YTD and 1-year returns
-    - Expense ratio
-    - Category and description
-    """
-    try:
-        print(f"[DEBUG] Fetching market data for {ticker}...")
-        data = market_data_fetcher.get_etf_details(ticker.upper())
-        print(f"[INFO] ETF data fetched for {ticker}")
-        return data
-    except Exception as e:
-        print(f"[ERROR] ETF data fetch failed for {ticker}: {str(e)}")
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="An internal error occurred.")
@@ -451,8 +364,13 @@ def choose_username(request: UsernameRequest, user_id: str = Depends(verify_user
 
 
 @app.delete("/api/me")
-def delete_me(user_id: str = Depends(verify_user_token)) -> Dict[str, bool]:
-    """Delete the account and its data. Safe to call again if a call fails."""
+def delete_me(request: DeleteAccountRequest, user_id: str = Depends(verify_user_token)) -> Dict[str, bool]:
+    """Delete the account and its data. Safe to call again if a call fails.
+
+    The browser names the account it is showing: a stale tab may hold a newer
+    sign-in's token, and must not delete that other account."""
+    if str(request.user_id) != user_id:
+        raise HTTPException(status_code=409, detail="You are signed in to a different account. Reload the page and try again.")
     account_service.delete_account(user_id)
     return DELETED
 
@@ -534,7 +452,7 @@ from app.services import stock_of_the_day_query_service
 
 
 @app.get("/api/stock-of-the-day")
-async def get_stock_of_the_day(user_id: str = Depends(verify_user_token)):
+def get_stock_of_the_day(user_id: str = Depends(verify_user_token)):
     """
     Get the most recent Stock of the Day pick, with full factor breakdown
     (per-factor raw value, z-score, weight, weighted contribution).
@@ -554,7 +472,7 @@ async def get_stock_of_the_day(user_id: str = Depends(verify_user_token)):
 
 
 @app.get("/api/stock-of-the-day/history")
-async def get_stock_of_the_day_history(days: int = 30, user_id: str = Depends(verify_user_token)):
+def get_stock_of_the_day_history(days: int = 30, user_id: str = Depends(verify_user_token)):
     """
     Get the most recent `days` Stock of the Day picks (default 30), newest first.
     """
@@ -571,7 +489,7 @@ async def get_stock_of_the_day_history(days: int = 30, user_id: str = Depends(ve
 
 
 @app.get("/api/stock-of-the-day/performance")
-async def get_stock_of_the_day_performance(days: int = 90, user_id: str = Depends(verify_user_token)):
+def get_stock_of_the_day_performance(days: int = 90, user_id: str = Depends(verify_user_token)):
     """
     Get backtest performance data: per-pick 1d/5d/20d returns vs SPY, plus
     aggregate win-rate and average-return stats for each window.

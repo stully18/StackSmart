@@ -40,7 +40,22 @@ def ensure_user(conn: Connection, user_id: str) -> None:
 def get_me(user_id: str) -> Dict[str, Any]:
     with db.transaction(user_id) as conn:
         ensure_user(conn, user_id)
-        return _me(conn, user_id)
+        me = _me(conn, user_id)
+    _record_daily_visit(user_id)
+    return me
+
+
+def _record_daily_visit(user_id: str) -> None:
+    """Count this user as active today. A unique index keeps one visit per user
+    per UTC day. Runs in its own transaction: losing a visit must not break /api/me."""
+    try:
+        with db.transaction(user_id) as conn:
+            conn.execute(
+                "INSERT INTO app_events (user_id, event_type) VALUES (%s, 'daily_visit') ON CONFLICT DO NOTHING",
+                (user_id,),
+            )
+    except Exception as e:
+        print(f"[WARN] Daily visit not recorded: {type(e).__name__}")
 
 
 def _me(conn: Connection, user_id: str) -> Dict[str, Any]:

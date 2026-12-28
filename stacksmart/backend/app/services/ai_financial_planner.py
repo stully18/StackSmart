@@ -6,6 +6,7 @@ import math
 import os
 import time
 from datetime import date, datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -22,6 +23,7 @@ DEFAULT_AI_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 PROMPT_VERSION = "2026-11-06-goals-v6"
 logger = logging.getLogger(__name__)
+CENT = Decimal("0.01")
 ETF_MENU = {"VTI", "VOO", "VXUS", "BND", "SGOV"}
 # Illustrative nominal planning rates, not forecasts. US 9.5% compounded monthly
 # is about 9.92% effective annually, near the long-run US equity total-return reference.
@@ -240,13 +242,33 @@ def _request_advice(request: PersonalizedPlanRequest, baseline: PersonalizedPlan
     return advice
 
 
+def split_monthly_amount(amount: float, percentages: dict[str, float]) -> dict[str, float]:
+    """Dollars per fund, adding up to `amount` exactly.
+
+    The plan_allocation_details view repeats this rule for plan history, so it
+    may only use what is stored: largest share first, then by ticker; round half
+    up; the last fund takes what is left. Change both together.
+    """
+    remaining = Decimal(str(amount)).quantize(CENT, ROUND_HALF_UP)
+    total = remaining
+    order = sorted(percentages, key=lambda ticker: (-percentages[ticker], ticker))
+    dollars = {}
+    for ticker in order[:-1]:
+        share = (total * Decimal(str(percentages[ticker])) / 100).quantize(CENT, ROUND_HALF_UP)
+        dollars[ticker] = min(share, remaining)
+        remaining -= dollars[ticker]
+    dollars[order[-1]] = remaining
+    return {ticker: float(value) for ticker, value in dollars.items()}
+
+
 def _apply_allocation(plan: PersonalizedPlanResult, request: PersonalizedPlanRequest, allocation: list[ProposedETF]) -> None:
     action = _monthly_action_plan(request)
     investing = action.etf_investing_amount or 0
     quotes = personalized_planner.market_data_fetcher.get_cached_etf_data([item.ticker for item in allocation])
     holdings = []
-    cents_remaining = round(investing * 100)
-    for i, item in enumerate(allocation):
+    percentages = {item.ticker: round(item.percentage, 4) for item in allocation}  # as precise as the database
+    dollars = split_monthly_amount(investing, percentages)
+    for item in allocation:
         raw = quotes.get(item.ticker) or {}
         demo = personalized_planner.market_data_fetcher.get_demo_etf_data(item.ticker)
         valid = lambda value: isinstance(value, (int, float)) and math.isfinite(value)
@@ -263,9 +285,7 @@ def _apply_allocation(plan: PersonalizedPlanResult, request: PersonalizedPlanReq
         if item.ticker == "SGOV":
             metadata = {"name": "iShares 0-3 Month Treasury Bond ETF", "category": "Short US Treasuries",
                         "description": "Short US Treasury exposure; ETF shares can fluctuate and are not insured cash.", "risk_level": "Low"}
-        cents = cents_remaining if i == len(allocation)-1 else min(cents_remaining, round(investing * item.percentage))
-        cents_remaining -= cents
-        holdings.append(ETFAllocation(ticker=item.ticker, percentage=item.percentage, monthly_amount=cents/100,
+        holdings.append(ETFAllocation(ticker=item.ticker, percentage=percentages[item.ticker], monthly_amount=dollars[item.ticker],
             current_price=price, expense_ratio=fee, ytd_return=raw.get("ytd_return") if not is_demo and valid(raw.get("ytd_return")) else None,
             one_year_return=raw.get("one_year_return") if not is_demo and valid(raw.get("one_year_return")) else None,
             **metadata))

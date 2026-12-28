@@ -100,6 +100,21 @@ class TestRun:
 
         assert written == 0
 
+    @pytest.mark.parametrize("empty", [
+        pd.DataFrame(columns=["Close", "Volume"]), pd.DataFrame({"Close": []}, index=pd.DatetimeIndex([])),
+    ])
+    def test_empty_history_for_one_ticker_skips_it_and_continues(self, monkeypatch, capsys, empty):
+        as_of = date(2026, 6, 15)
+        stored = _use_picks(monkeypatch, [_pick("2026-06-02", ticker="EMPTY"), _pick("2026-06-01", ticker="AAA")])
+        monkeypatch.setattr(
+            job, "get_price_history",
+            lambda ticker, period="3mo", force_refresh=False: empty if ticker == "EMPTY" else _flat_spy_history(as_of))
+
+        assert job.run(as_of=as_of) == 1
+
+        assert list(stored) == [date(2026, 6, 1)]
+        assert "skipped 1 pick(s), to retry next run: EMPTY (2026-06-02)" in capsys.readouterr().out
+
     def test_spy_fetch_failure_propagates_and_does_not_report_success(self, monkeypatch):
         _use_picks(monkeypatch, [_pick("2026-06-01")])
 

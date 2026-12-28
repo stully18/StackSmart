@@ -46,10 +46,17 @@ def _get_cached(key: str) -> Optional[Dict]:
     return None
 
 
-def _set_cache(key: str, data: Dict) -> None:
+def _set_cache(key: str, data: Dict, ttl_minutes: int = CACHE_TTL_MINUTES) -> None:
     """Store data in cache"""
     with _cache_lock:
-        _cache[key] = (data, datetime.now())
+        _cache[key] = (data, datetime.now() - timedelta(minutes=CACHE_TTL_MINUTES - ttl_minutes))
+
+
+def _voo_unavailable() -> Dict:
+    """Remember a failure briefly, so queued requests do not each retry Yahoo."""
+    fallback = get_default_market_data()
+    _set_cache("VOO_live", fallback, ttl_minutes=1)
+    return fallback
 
 
 def get_cached_etf_data(tickers: List[str]) -> Dict:
@@ -159,7 +166,7 @@ def get_voo_live_data() -> Dict:
         hist = yf.download("VOO", period="1y", progress=False, multi_level_index=False)
 
         if hist.empty:
-            return get_default_market_data()
+            return _voo_unavailable()
 
         current_price = float(hist['Close'].iloc[-1])
         previous_close = float(hist['Close'].iloc[-2]) if len(hist) > 1 else current_price
@@ -197,7 +204,7 @@ def get_voo_live_data() -> Dict:
 
     except Exception as e:
         print(f"[ERROR] yfinance fetch failed: {str(e)}")
-        return get_default_market_data()
+        return _voo_unavailable()
 
 
 def get_default_market_data() -> Dict:
@@ -214,26 +221,6 @@ def get_default_market_data() -> Dict:
         "data_source": "Demo Mode (API unavailable)",
         "last_updated": datetime.now().isoformat()
     }
-
-
-def get_etf_details(ticker_symbol: str) -> Dict:
-    """
-    Get detailed ETF information including price, returns, and expense ratio.
-    Uses batch download for efficiency.
-    """
-    # Check cache first
-    cache_key = f"etf_{ticker_symbol}"
-    cached = _get_cached(cache_key)
-    if cached:
-        return cached
-
-    # Use batch download for single ticker
-    results = _batch_download_etfs([ticker_symbol])
-    if ticker_symbol in results:
-        _set_cache(cache_key, results[ticker_symbol])
-        return results[ticker_symbol]
-
-    return get_demo_etf_data(ticker_symbol)
 
 
 def get_demo_etf_data(ticker: str) -> Dict:
@@ -277,42 +264,3 @@ def get_multiple_etf_data(tickers: list = ["VOO", "VXUS", "BND"]) -> Dict:
     Get data for multiple ETFs using batch download
     """
     return _batch_download_etfs(tickers)
-
-
-def get_sp500_performance() -> Dict:
-    """
-    Get S&P 500 performance data for comparison
-    """
-    # Check cache first
-    cached = _get_cached("sp500_performance")
-    if cached:
-        return cached
-
-    try:
-        _rate_limit()
-        hist = yf.download("SPY", period="1y", progress=False, multi_level_index=False)
-
-        one_year_return = None
-        if not hist.empty:
-            first_price = float(hist['Close'].iloc[0])
-            last_price = float(hist['Close'].iloc[-1])
-            if first_price > 0:
-                one_year_return = ((last_price - first_price) / first_price) * 100
-
-        result = {
-            "index": "S&P 500",
-            "one_year_return": round(one_year_return, 2) if one_year_return else None,
-            "historical_avg_return": 10.0,
-            "note": "S&P 500 tracks 500 largest US companies",
-            "last_updated": datetime.now().isoformat()
-        }
-        _set_cache("sp500_performance", result)
-        return result
-    except Exception as e:
-        print(f"[ERROR] S&P 500 fetch failed: {str(e)}")
-        return {
-            "index": "S&P 500",
-            "one_year_return": None,
-            "historical_avg_return": 10.0,
-            "error": str(e)
-        }

@@ -56,6 +56,12 @@ def no_database_in_unit_tests(request, monkeypatch):
         monkeypatch.setattr(db, "get_pool", refuse)
 
 
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    from app.middleware import limits
+    limits._windows.clear()
+
+
 class TokenIssuer:
     """Signs tokens the way Neon Auth does, with a local key."""
 
@@ -141,6 +147,12 @@ def api(client, issuer, make_user):
         def __init__(self, user_id):
             self.user_id = user_id
             self.headers = issuer.headers(user_id)
+
+        def delete(self, path, json=None):
+            return client.request("DELETE", path, json=json, headers=self.headers)
+
+        def delete_account(self):
+            return self.delete("/api/me", json={"user_id": self.user_id})
 
         def __getattr__(self, method):
             return lambda path, **kwargs: getattr(client, method)(path, headers=self.headers, **kwargs)
