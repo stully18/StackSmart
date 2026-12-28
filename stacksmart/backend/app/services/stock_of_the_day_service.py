@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
-# Default weights — mirrors the initial row seeded into factor_weights_config.
+# Default weights — mirrors the initial row seeded into factor_weights.
 # The DB table is the source of truth at runtime; this dict is the fallback
 # used if the DB is unreachable, and it seeds the migration's first version.
 #
@@ -249,7 +249,7 @@ def score_candidates(
 
     Returns, per ticker: {"composite_score": float, "factor_breakdown": {...}}
     where factor_breakdown has raw_value/zscore/weight/weighted_contribution
-    per factor — this is what gets stored in stock_of_the_day_picks and
+    per factor — this is what the stock_pick_results view reproduces and
     surfaced in the frontend's factor breakdown chart.
 
     A factor with no raw value for a given candidate (missing news that day,

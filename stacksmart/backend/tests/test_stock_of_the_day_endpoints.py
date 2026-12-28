@@ -1,7 +1,7 @@
 """Integration tests for the Stock of the Day FastAPI endpoints.
 
-verify_user_token is overridden (no real Supabase auth call), and the query
-service functions are monkeypatched directly rather than hitting Supabase.
+verify_user_token is overridden, and the query service functions are
+monkeypatched directly rather than reading the database.
 """
 
 import pytest
@@ -11,9 +11,12 @@ from app.main import app
 from app.middleware.auth import verify_user_token
 from app.services import stock_of_the_day_query_service as query_service
 
-app.dependency_overrides[verify_user_token] = lambda: "test-user-id"
-
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def signed_in(monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, verify_user_token, lambda: "test-user-id")
 
 
 class TestGetStockOfTheDay:

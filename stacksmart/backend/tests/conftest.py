@@ -1,135 +1,148 @@
-"""Shared pytest fixtures for StackSmart backend unit tests.
+"""Shared pytest fixtures for StackSmart backend tests.
 
-Keeps the test runner from importing real network-backed modules. The Supabase
-client is replaced with an in-memory chainable stub so the daily-plan-limit
-service can be exercised without a database.
+Two kinds of test:
+- Unit tests never touch a database; an attempt fails the test.
+- Tests marked `database` run the real SQL, as the API's restricted role, against
+  a Neon *test* branch. They run only when DATABASE_URL_OWNER is set (see
+  .env.example), and remove the users and rows they create. Never set
+  DATABASE_URL_OWNER to production.
 """
 
 from __future__ import annotations
 
+import os
 import sys
+import time
 from pathlib import Path
-from typing import Any
+from uuid import uuid4
 
+import jwt
+import psycopg
 import pytest
-from postgrest.exceptions import APIError
-from unittest.mock import patch
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
 
 # Ensure `app` is importable when pytest is invoked from the backend dir.
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.main import app  # noqa: E402
+from app.middleware import auth  # noqa: E402
+from app.services import db  # noqa: E402
 
-class FakeExecute:
-    """Mirrors the real postgrest response object (exposes `.data`)."""
-
-    def __init__(self, data: Any = None, raise_error: Exception | None = None):
-        self.data = data
-        self._raise_error = raise_error
-
-    def execute(self):
-        if self._raise_error is not None:
-            raise self._raise_error
-        return self
+AUTH_BASE_URL = "https://auth.example.test/neondb/auth"
+AUTH_ORIGIN = "https://auth.example.test"
 
 
-class FakeSupabaseClient:
-    """Minimal chainable stand-in for the Supabase client used by ai_plan_limit."""
+def pytest_configure(config):
+    config.addinivalue_line("markers", "database: runs against the Neon test branch")
+
+
+def pytest_collection_modifyitems(items):
+    if os.getenv("DATABASE_URL") and os.getenv("DATABASE_URL_OWNER"):
+        return
+    skip = pytest.mark.skip(reason="DATABASE_URL and DATABASE_URL_OWNER are not set")
+    for item in items:
+        if "database" in item.keywords:
+            item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def no_database_in_unit_tests(request, monkeypatch):
+    if "database" not in request.keywords:
+        def refuse():
+            raise AssertionError("unit test tried to open a database connection")
+        monkeypatch.setattr(db, "get_pool", refuse)
+
+
+class TokenIssuer:
+    """Signs tokens the way Neon Auth does, with a local key."""
 
     def __init__(self):
-        self.calls: list[dict[str, Any]] = []
-        self._insert_error: Exception | None = None
-        self._today_rows: list[dict[str, Any]] = []
+        self.keys = {"key-1": Ed25519PrivateKey.generate()}
+        self.jwks_requests = 0
 
-    def set_insert_error(self, error: Exception | None) -> None:
-        self._insert_error = error
+    def jwks(self):
+        self.jwks_requests += 1
+        return {"keys": [
+            {**jwt.algorithms.OKPAlgorithm.to_jwk(key.public_key(), as_dict=True), "kid": kid, "alg": "EdDSA"}
+            for kid, key in self.keys.items()
+        ]}
 
-    def set_today_rows(self, rows: list[dict[str, Any]]) -> None:
-        self._today_rows = rows
-
-    def table(self, name: str) -> "FakeTable":
-        return FakeTable(self, name)
-
-
-class FakeTable:
-    def __init__(self, client: FakeSupabaseClient, name: str):
-        self._client = client
-        self._name = name
-        self._method = ""
-        self._payload: Any = None
-        self._eqs: list[Any] = []
-        self._select: Any = None
-        self._limit: int | None = None
-
-    def insert(self, payload: Any) -> "FakeTable":
-        self._method = "insert"
-        self._payload = payload
-        self._client.calls.append({"method": "insert", "table": self._name, "payload": payload})
-        return self
-
-    def update(self, payload: Any) -> "FakeTable":
-        self._method = "update"
-        self._payload = payload
-        self._client.calls.append({"method": "update", "table": self._name, "payload": payload})
-        return self
-
-    def select(self, *args: Any) -> "FakeTable":
-        self._method = "select"
-        self._select = args
-        self._client.calls.append({"method": "select", "table": self._name, "args": args})
-        return self
-
-    def delete(self) -> "FakeTable":
-        self._method = "delete"
-        self._client.calls.append({"method": "delete", "table": self._name})
-        return self
-
-    def eq(self, *args: Any) -> "FakeTable":
-        self._eqs.append(args)
-        return self
-
-    def limit(self, n: int) -> "FakeTable":
-        self._limit = n
-        return self
-
-    def in_(self, *args: Any) -> "FakeTable":
-        self._eqs.append(("in", *args))
-        return self
-
-    def order(self, *args: Any, **kwargs: Any) -> "FakeTable":
-        self._client.calls.append({"method": "order", "table": self._name, "args": args, "kwargs": kwargs})
-        return self
-
-    def execute(self):
-        # INSERT path: honour a configured error (e.g. duplicate-key).
-        if self._method == "insert" and self._client._insert_error is not None:
-            raise self._client._insert_error
-        if self._method == "select":
-            return FakeExecute(data=self._client._today_rows)
-        return FakeExecute(data=[])
-
-
-@pytest.fixture
-def fake_client():
-    return FakeSupabaseClient()
-
-
-@pytest.fixture
-def patched_supabase(fake_client):
-    """Patch get_supabase_client so ai_plan_limit uses the in-memory stub."""
-    with patch(
-        "app.services.ai_plan_limit.get_supabase_client", return_value=fake_client
-    ):
-        yield fake_client
-
-
-def make_api_error(constraint: str = "ai_plan_generations_user_day_number_unique") -> APIError:
-    """Build an APIError whose string form contains the unique-constraint name."""
-    return APIError(
-        {
-            "message": f'duplicate key value violates unique constraint "{constraint}"',
-            "code": "23505",
-            "details": None,
+    def token(self, user_id=None, kid="key-1", key=None, **overrides):
+        now = int(time.time())
+        user_id = str(user_id or uuid4())
+        claims = {
+            "sub": user_id, "id": user_id, "role": "authenticated", "emailVerified": True, "banned": False,
+            "iss": AUTH_ORIGIN, "aud": AUTH_ORIGIN, "iat": now, "exp": now + 900, **overrides,
         }
-    )
+        claims = {name: value for name, value in claims.items() if value is not None}
+        return jwt.encode(claims, key or self.keys[kid], algorithm="EdDSA", headers={"kid": kid})
+
+    def headers(self, user_id=None, **overrides):
+        return {"Authorization": f"Bearer {self.token(user_id, **overrides)}"}
+
+
+@pytest.fixture
+def issuer(monkeypatch):
+    issuer = TokenIssuer()
+    monkeypatch.setenv("NEON_AUTH_BASE_URL", AUTH_BASE_URL)
+    monkeypatch.setattr(auth, "_fetch_jwks", issuer.jwks)
+    monkeypatch.setattr(auth, "signing_keys", auth.SigningKeys())
+    return issuer
+
+
+@pytest.fixture
+def client(monkeypatch):
+    """The API with real token checks, whatever overrides other modules installed."""
+    monkeypatch.setattr(app, "dependency_overrides", {})
+    return TestClient(app)
+
+
+# ============= Neon test branch =============
+
+@pytest.fixture(scope="session")
+def owner():
+    """Owner connection, for creating and removing test data only."""
+    with psycopg.connect(os.environ["DATABASE_URL_OWNER"], autocommit=True) as conn:
+        yield conn
+
+
+@pytest.fixture
+def make_user(owner):
+    """Create made-up Neon Auth users; removes them and their events afterwards."""
+    created = []
+
+    def make(role="user", verified=True):
+        user_id = uuid4()
+        owner.execute(
+            'INSERT INTO neon_auth."user" (id, name, email, "emailVerified", role, "createdAt", "updatedAt") '
+            "VALUES (%s, 'Test User', %s, %s, %s, now(), now())",
+            (user_id, f"backend-test-{user_id}@example.com", verified, role),
+        )
+        created.append(user_id)
+        return str(user_id)
+
+    before = {row[0] for row in owner.execute("SELECT event_id FROM app_events WHERE user_id IS NULL")}
+    yield make
+    owner.execute("DELETE FROM app_events WHERE user_id = ANY(%s)", (created,))
+    owner.execute('DELETE FROM neon_auth."user" WHERE id = ANY(%s)', (created,))
+    if getattr(make, "deleted_in_test", False):
+        # These events lost their user link, so find them by elimination.
+        after = [row[0] for row in owner.execute("SELECT event_id FROM app_events WHERE user_id IS NULL")]
+        owner.execute("DELETE FROM app_events WHERE event_id = ANY(%s)", ([e for e in after if e not in before],))
+
+
+@pytest.fixture
+def api(client, issuer, make_user):
+    """Call the API as a given user: api(user_id).get("/api/loans")."""
+    class As:
+        def __init__(self, user_id):
+            self.user_id = user_id
+            self.headers = issuer.headers(user_id)
+
+        def __getattr__(self, method):
+            return lambda path, **kwargs: getattr(client, method)(path, headers=self.headers, **kwargs)
+
+    return As

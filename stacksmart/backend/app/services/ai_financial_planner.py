@@ -17,7 +17,6 @@ from app.models.schemas import (ETFAllocation, MonthlyActionPlan,
     PersonalizedPlanRequest, PersonalizedPlanResult, SatelliteStockIdea, SavingsRecommendation, InvestmentProjection)
 from app.services import personalized_planner, stock_of_the_day_query_service
 from app.services.investment_projections import parse_goal, build_projection, future_value, SAVINGS_ANNUAL_RATE
-from app.services.planning_storage import get_supabase_client as get_planning_storage_client
 
 DEFAULT_AI_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -135,7 +134,7 @@ def _monthly_action_plan(request: PersonalizedPlanRequest) -> MonthlyActionPlan:
 
 def _verified_stock_candidate() -> dict[str, Any] | None:
     try:
-        pick = stock_of_the_day_query_service.get_latest_pick(client=get_planning_storage_client())
+        pick = stock_of_the_day_query_service.get_latest_pick()
         if not pick or pick.get("ticker") not in STOCK_METADATA:
             return None
         as_of = date.fromisoformat(str(pick["pick_date"]))

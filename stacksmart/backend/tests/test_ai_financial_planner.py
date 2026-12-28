@@ -200,14 +200,13 @@ def test_malformed_or_truncated_provider_responses(provider,monkeypatch,body):
 
 
 def test_stale_future_and_unknown_stock_candidates_are_unavailable(monkeypatch):
-    monkeypatch.setattr(ai,"get_planning_storage_client",lambda:object())
     today=datetime.now(timezone.utc).date()
     for pick in [None,{"ticker":"UNKNOWN","pick_date":today.isoformat()},
                  {"ticker":"NVDA","pick_date":(today-timedelta(days=8)).isoformat()},
                  {"ticker":"NVDA","pick_date":(today+timedelta(days=1)).isoformat()}]:
-        monkeypatch.setattr(ai.stock_of_the_day_query_service,"get_latest_pick",lambda **kwargs:pick)
+        monkeypatch.setattr(ai.stock_of_the_day_query_service,"get_latest_pick",lambda:pick)
         assert ai._verified_stock_candidate() is None
-    monkeypatch.setattr(ai.stock_of_the_day_query_service,"get_latest_pick",lambda **kwargs:{"ticker":"NVDA","pick_date":today.isoformat(),"composite_score":1.2,"factor_breakdown":{"momentum":{"raw_value":.2}}})
+    monkeypatch.setattr(ai.stock_of_the_day_query_service,"get_latest_pick",lambda:{"ticker":"NVDA","pick_date":today.isoformat(),"composite_score":1.2,"factor_breakdown":{"momentum":{"raw_value":.2}}})
     candidate=ai._verified_stock_candidate()
     assert candidate["ticker"]=="NVDA" and candidate["as_of"]==today.isoformat()
 
@@ -255,18 +254,6 @@ def test_generation_never_downloads_live_quotes(provider,monkeypatch):
     plan=ai.generate_ai_financial_plan(PersonalizedPlanRequest(monthly_investment_amount=500))
     assert any("illustrative" in warning for warning in plan.warnings)
     assert all(item.current_price>0 for item in plan.target_allocation)
-
-
-def test_planning_storage_transport_is_short_and_disables_retries(monkeypatch):
-    from app.services import planning_storage
-    captured={}
-    monkeypatch.setattr(planning_storage,"create_client",lambda *args,**kwargs:captured.update(kwargs) or object())
-    planning_storage.get_supabase_client()
-    options=captured["options"]
-    assert options.postgrest_client_timeout==5
-    if hasattr(options,"postgrest_client_retry"):
-        assert options.postgrest_client_retry is False
-    assert options.auto_refresh_token is False
 
 
 def test_low_risk_uses_savings_without_provider_or_stock_lookup(provider, monkeypatch):

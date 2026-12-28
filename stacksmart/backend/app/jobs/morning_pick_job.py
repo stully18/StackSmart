@@ -19,8 +19,9 @@
    total factor weight to have real data before a candidate is eligible to
    win outright, so a thinly-covered candidate can't win purely because
    its few available factors happened to score well.
-6. Score candidates, pick the highest composite score, upsert into
-   stock_of_the_day_picks.
+6. Score candidates with the active weight set, pick the highest composite
+   score, and store it in stock_picks + stock_pick_factors in one transaction.
+   The composite score itself is calculated by the stock_pick_results view.
 
 FAILURE HANDLING: an empty shortlist, missing SPY data, or zero scorable
 candidates are genuine failures (something's actually broken), not benign
@@ -47,22 +48,25 @@ Scheduled via Railway cron (set on the service in the Railway dashboard —
 there's no single railway.json across services for per-service cron).
 """
 
-import os
+import math
 import sys
 from datetime import date, datetime, time
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import pandas_market_calendars as mcal
-from supabase import create_client, Client
+from psycopg import Connection
 
+from app.services import db
 from app.services.candidate_prefilter_service import select_shortlist
 from app.services.stock_of_the_day_data_provider import (
     get_analyst_revision_counts,
     get_news_items_for_ticker,
     get_price_history,
 )
+from app.services.stock_of_the_day_query_service import get_pick
 from app.services.stock_of_the_day_service import (
+    FACTOR_KEYS,
     calculate_analyst_revision,
     calculate_news_sentiment,
     calculate_relative_strength,
@@ -91,12 +95,6 @@ class MorningPickJobError(Exception):
     already exists for today), which returns None instead of raising."""
 
 
-def get_supabase_client() -> Client:
-    url = os.getenv("SUPABASE_URL")
-    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
-    return create_client(url, key)
-
-
 def is_trading_day(day: date) -> bool:
     return not NYSE.schedule(start_date=day, end_date=day).empty
 
@@ -107,14 +105,63 @@ def is_within_execution_window(now: Optional[datetime] = None) -> bool:
     return start <= now_et.time() <= end
 
 
-def _get_existing_pick(supabase: Client, pick_date_iso: str) -> Optional[Dict]:
-    result = (
-        supabase.table("stock_of_the_day_picks")
-        .select("*")
-        .eq("pick_date", pick_date_iso)
-        .execute()
+def _load_active_weights() -> Tuple[int, Dict[str, float]]:
+    """The active weight set. Its version is stored with the pick, so the same
+    weights must be used for scoring."""
+    with db.transaction() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.version, w.factor_code, w.weight
+            FROM factor_weight_sets s JOIN factor_weights w ON w.version = s.version
+            WHERE s.is_active
+            """
+        ).fetchall()
+    weights = {row["factor_code"]: row["weight"] for row in rows}
+    if set(weights) != set(FACTOR_KEYS):
+        raise MorningPickJobError("The active factor weight set is missing or incomplete")
+    return rows[0]["version"], weights
+
+
+def _store_pick(pick_date: date, ticker: str, weights_version: int, breakdown: Dict, force: bool) -> bool:
+    """Write the pick and its factors together. Returns False, changing nothing,
+    if another run published first and force is off."""
+    with db.transaction() as conn:
+        if force:
+            _clear_replaced_pick(conn, pick_date, ticker)
+        stored = conn.execute(
+            f"""
+            INSERT INTO stock_picks (pick_date, ticker, weights_version) VALUES (%s, %s, %s)
+            ON CONFLICT (pick_date) DO {
+                "UPDATE SET ticker = excluded.ticker, weights_version = excluded.weights_version"
+                if force else "NOTHING"
+            }
+            """,
+            (pick_date, ticker, weights_version),
+        ).rowcount
+        if not stored:
+            return False
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO stock_pick_factors (pick_date, factor_code, raw_value, zscore) VALUES (%s, %s, %s, %s)",
+                [
+                    (pick_date, factor, detail["raw_value"], float(detail["zscore"]))
+                    for factor, detail in breakdown.items()
+                ],
+            )
+    return True
+
+
+def _clear_replaced_pick(conn: Connection, pick_date: date, new_ticker: str) -> None:
+    conn.execute("DELETE FROM stock_pick_factors WHERE pick_date = %s", (pick_date,))
+    # Prices of a different ticker would be reported as the new pick's returns.
+    # The end-of-day job fills them in again.
+    conn.execute(
+        """
+        DELETE FROM stock_pick_prices WHERE pick_date = %s
+        AND EXISTS (SELECT 1 FROM stock_picks WHERE pick_date = %s AND ticker <> %s)
+        """,
+        (pick_date, pick_date, new_ticker),
     )
-    return result.data[0] if result.data else None
 
 
 def _safe_compute_raw_factors(ticker: str, spy_closes) -> Optional[Dict[str, Optional[float]]]:
@@ -147,7 +194,7 @@ def _safe_compute_raw_factors(ticker: str, spy_closes) -> Optional[Dict[str, Opt
         print(f"[ERROR] {ticker}: news sentiment fetch failed, treating as missing: {str(e)}")
         news_sentiment = None
 
-    return {
+    factors = {
         "momentum": calculate_relative_strength(closes, spy_closes),
         "volume": calculate_volume_anomaly(volumes),
         "analyst_revision": analyst_revision,
@@ -155,6 +202,8 @@ def _safe_compute_raw_factors(ticker: str, spy_closes) -> Optional[Dict[str, Opt
         "technical_setup": calculate_technical_setup(closes),
         "vol_adjusted_momentum": calculate_vol_adjusted_momentum(closes),
     }
+    # NaN means no usable data, which the scoring and the table both record as missing.
+    return {factor: None if value is None or math.isnan(value) else value for factor, value in factors.items()}
 
 
 def run(pick_date: Optional[date] = None, force: bool = False) -> Optional[Dict]:
@@ -175,13 +224,13 @@ def run(pick_date: Optional[date] = None, force: bool = False) -> Optional[Dict]
         print("[INFO] Outside the intended ET execution window, skipping (see SCHEDULING in module docstring).")
         return None
 
-    supabase = get_supabase_client()
-
     if not force:
-        existing = _get_existing_pick(supabase, pick_date.isoformat())
+        existing = get_pick(pick_date.isoformat())
         if existing is not None:
             print(f"[INFO] A pick already exists for {pick_date}, skipping (pass force=True to recompute).")
             return existing
+
+    weights_version, weights = _load_active_weights()
 
     shortlist = select_shortlist()
     if not shortlist:
@@ -203,7 +252,9 @@ def run(pick_date: Optional[date] = None, force: bool = False) -> Optional[Dict]
     if not raw_factors_by_ticker:
         raise MorningPickJobError("No candidates could be scored today")
 
-    ticker, result = pick_stock_of_the_day(raw_factors_by_ticker, min_coverage_fraction=MIN_COVERAGE_FRACTION)
+    ticker, result = pick_stock_of_the_day(
+        raw_factors_by_ticker, weights, min_coverage_fraction=MIN_COVERAGE_FRACTION
+    )
 
     row = {
         "pick_date": pick_date.isoformat(),
@@ -212,7 +263,9 @@ def run(pick_date: Optional[date] = None, force: bool = False) -> Optional[Dict]
         "factor_breakdown": result["factor_breakdown"],
     }
 
-    supabase.table("stock_of_the_day_picks").upsert(row, on_conflict="pick_date").execute()
+    if not _store_pick(pick_date, ticker, weights_version, result["factor_breakdown"], force):
+        print(f"[INFO] Another run already published a pick for {pick_date}, keeping it.")
+        return get_pick(pick_date.isoformat())
 
     print(f"[INFO] Stock of the Day for {pick_date}: {ticker} (composite={result['composite_score']:+.3f})")
     return row

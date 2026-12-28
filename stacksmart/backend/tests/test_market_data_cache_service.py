@@ -1,178 +1,108 @@
 """Unit tests for the Postgres-backed TTL cache wrapper."""
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 
-from app.services import market_data_cache_service as cache_service
+from app.services import db, market_data_cache_service as cache_service
 
 
-class _FakeQuery:
-    def __init__(self, rows):
-        self._rows = rows
+class _FakeDatabase:
+    """Stands in for db.transaction: one optional cached row, recorded writes."""
 
-    def select(self, *_args, **_kwargs):
+    def __init__(self, row=None, fail_reads=False, fail_writes=False):
+        self.row = row
+        self.fail_reads = fail_reads
+        self.fail_writes = fail_writes
+        self.writes = []
+
+    @contextmanager
+    def transaction(self, user_id=None):
+        yield self
+
+    def execute(self, query, params):
+        if query.strip().startswith("SELECT"):
+            if self.fail_reads:
+                raise ConnectionError("connection refused")
+        else:
+            if self.fail_writes:
+                raise ConnectionError("write failed")
+            self.writes.append(params)
         return self
 
-    def eq(self, *_args, **_kwargs):
-        return self
-
-    def execute(self):
-        return type("Result", (), {"data": self._rows})()
+    def fetchone(self):
+        return self.row
 
 
-class _FakeUpsertQuery:
-    def __init__(self, calls):
-        self._calls = calls
-
-    def upsert(self, payload, on_conflict=None):
-        self._calls.append({"payload": payload, "on_conflict": on_conflict})
-        return self
-
-    def execute(self):
-        return type("Result", (), {"data": None})()
+@pytest.fixture
+def use_database(monkeypatch):
+    def use(**kwargs):
+        fake = _FakeDatabase(**kwargs)
+        monkeypatch.setattr(db, "transaction", fake.transaction)
+        return fake
+    return use
 
 
-class _FakeTable:
-    """Routes .table("market_data_cache") to select or upsert fakes depending
-    on which method is called next, mirroring the real supabase-py builder."""
-
-    def __init__(self, existing_rows, upsert_calls):
-        self._existing_rows = existing_rows
-        self._upsert_calls = upsert_calls
-
-    def select(self, *args, **kwargs):
-        return _FakeQuery(self._existing_rows).select(*args, **kwargs)
-
-    def upsert(self, payload, on_conflict=None):
-        return _FakeUpsertQuery(self._upsert_calls).upsert(payload, on_conflict=on_conflict)
-
-
-class _FakeClient:
-    def __init__(self, existing_rows, upsert_calls):
-        self._existing_rows = existing_rows
-        self._upsert_calls = upsert_calls
-
-    def table(self, _name):
-        return _FakeTable(self._existing_rows, self._upsert_calls)
-
-
-def _patch_client(monkeypatch, existing_rows, upsert_calls):
-    monkeypatch.setattr(
-        cache_service, "get_supabase_client", lambda: _FakeClient(existing_rows, upsert_calls)
-    )
+def _row(age, value="cached"):
+    return {"response": {"value": value}, "fetched_at": datetime.now(timezone.utc) - age, "ttl_seconds": 3600}
 
 
 class TestGetCachedOrFetch:
-    def test_cache_miss_calls_fetch_and_stores(self, monkeypatch):
-        upsert_calls = []
-        _patch_client(monkeypatch, existing_rows=[], upsert_calls=upsert_calls)
+    def test_cache_miss_calls_fetch_and_stores(self, use_database):
+        database = use_database()
+        assert cache_service.get_cached_or_fetch("alpha_vantage", "key1", 3600, lambda: {"value": 42}) == {"value": 42}
+        [(provider, key, response, _fetched_at, ttl)] = database.writes
+        assert (provider, key, response.obj, ttl) == ("alpha_vantage", "key1", {"value": 42}, 3600)
 
-        fetch_calls = []
-        def fetch_fn():
-            fetch_calls.append(1)
-            return {"value": 42}
+    def test_fresh_cache_hit_skips_fetch(self, use_database):
+        database = use_database(row=_row(timedelta(0)))
+        result = cache_service.get_cached_or_fetch("yfinance", "key2", 3600, lambda: pytest.fail("should not fetch"))
+        assert result == {"value": "cached"} and database.writes == []
 
-        result = cache_service.get_cached_or_fetch("alpha_vantage", "key1", 3600, fetch_fn)
+    def test_expired_cache_refetches(self, use_database):
+        database = use_database(row=_row(timedelta(hours=2)))
+        assert cache_service.get_cached_or_fetch("yfinance", "key3", 3600, lambda: {"value": "new"}) == {"value": "new"}
+        assert len(database.writes) == 1
 
-        assert result == {"value": 42}
-        assert len(fetch_calls) == 1
-        assert len(upsert_calls) == 1
-        assert upsert_calls[0]["payload"]["provider"] == "alpha_vantage"
-        assert upsert_calls[0]["payload"]["cache_key"] == "key1"
-        assert upsert_calls[0]["payload"]["response"] == {"value": 42}
-        assert upsert_calls[0]["on_conflict"] == "provider,cache_key"
+    def test_force_refresh_ignores_a_fresh_row(self, use_database):
+        database = use_database(row=_row(timedelta(0)))
+        result = cache_service.get_cached_or_fetch("yfinance", "k", 3600, lambda: {"value": "new"}, force_refresh=True)
+        assert result == {"value": "new"} and len(database.writes) == 1
 
-    def test_fresh_cache_hit_skips_fetch(self, monkeypatch):
-        fresh_row = {
-            "response": {"value": "cached"},
-            "fetched_at": datetime.now(timezone.utc).isoformat(),
-            "ttl_seconds": 3600,
-        }
-        upsert_calls = []
-        _patch_client(monkeypatch, existing_rows=[fresh_row], upsert_calls=upsert_calls)
+    def test_read_failure_falls_back_to_fetch(self, use_database):
+        use_database(fail_reads=True)
+        assert cache_service.get_cached_or_fetch("alpha_vantage", "key4", 3600, lambda: {"value": 1}) == {"value": 1}
 
-        fetch_calls = []
-        def fetch_fn():
-            fetch_calls.append(1)
-            return {"value": "fresh"}
+    def test_write_failure_still_returns_fetched_result(self, use_database):
+        use_database(fail_writes=True)
+        assert cache_service.get_cached_or_fetch("alpha_vantage", "key5", 3600, lambda: {"value": 1}) == {"value": 1}
 
-        result = cache_service.get_cached_or_fetch("yfinance", "key2", 3600, fetch_fn)
-
-        assert result == {"value": "cached"}
-        assert len(fetch_calls) == 0
-        assert len(upsert_calls) == 0
-
-    def test_expired_cache_refetches(self, monkeypatch):
-        stale_row = {
-            "response": {"value": "stale"},
-            "fetched_at": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
-            "ttl_seconds": 3600,
-        }
-        upsert_calls = []
-        _patch_client(monkeypatch, existing_rows=[stale_row], upsert_calls=upsert_calls)
-
-        result = cache_service.get_cached_or_fetch("yfinance", "key3", 3600, lambda: {"value": "new"})
-
-        assert result == {"value": "new"}
-        assert len(upsert_calls) == 1
-
-    def test_read_failure_falls_back_to_fetch(self, monkeypatch):
-        class _Query:
-            def select(self, *a, **k):
-                raise Exception("connection refused")
-
-            def upsert(self, *a, **k):
-                return self
-
-            def execute(self):
-                return type("Result", (), {"data": None})()
-
-        class _BrokenSelectClient:
-            def table(self, _name):
-                return _Query()
-
-        monkeypatch.setattr(cache_service, "get_supabase_client", lambda: _BrokenSelectClient())
-
-        # The read is broken (simulating Supabase being briefly unavailable),
-        # but that must degrade to a cache miss and still return the fetched
-        # value, not abort the whole call.
-        result = cache_service.get_cached_or_fetch("alpha_vantage", "key4", 3600, lambda: {"value": "fetched"})
-
-        assert result == {"value": "fetched"}
-
-    def test_write_failure_still_returns_fetched_result(self, monkeypatch):
-        class _ReadOkWriteBrokenClient:
-            def table(self, _name):
-                class _Query:
-                    def select(self, *a, **k):
-                        return self
-
-                    def eq(self, *a, **k):
-                        return self
-
-                    def execute(self):
-                        return type("Result", (), {"data": []})()
-
-                    def upsert(self, *a, **k):
-                        raise Exception("write failed")
-
-                return _Query()
-
-        monkeypatch.setattr(cache_service, "get_supabase_client", lambda: _ReadOkWriteBrokenClient())
-
-        result = cache_service.get_cached_or_fetch("alpha_vantage", "key5", 3600, lambda: {"value": "fetched"})
-
-        assert result == {"value": "fetched"}
-
-    def test_fetch_fn_failure_propagates_and_is_not_cached(self, monkeypatch):
-        upsert_calls = []
-        _patch_client(monkeypatch, existing_rows=[], upsert_calls=upsert_calls)
+    def test_fetch_fn_failure_propagates_and_is_not_cached(self, use_database):
+        database = use_database()
 
         def failing_fetch():
             raise ValueError("upstream API failed")
 
         with pytest.raises(ValueError):
             cache_service.get_cached_or_fetch("alpha_vantage", "key6", 3600, failing_fetch)
+        assert database.writes == []
 
-        assert len(upsert_calls) == 0
+
+@pytest.mark.database
+def test_cache_round_trip_on_the_real_table(owner):
+    key = f"test_{uuid4()}"
+    values = iter([{"value": 1}, {"value": 2}, {"value": 3}])
+    fetch = lambda **kwargs: cache_service.get_cached_or_fetch("test", key, 3600, lambda: next(values), **kwargs)
+    try:
+        assert fetch() == {"value": 1}
+        assert fetch() == {"value": 1}
+        assert fetch(force_refresh=True) == {"value": 2}
+        assert fetch() == {"value": 2}
+        owner.execute("UPDATE market_data_cache SET fetched_at = now() - interval '2 hours' WHERE cache_key = %s", (key,))
+        assert fetch() == {"value": 3}
+        count = owner.execute("SELECT count(*) FROM market_data_cache WHERE cache_key = %s", (key,)).fetchone()[0]
+        assert count == 1
+    finally:
+        owner.execute("DELETE FROM market_data_cache WHERE cache_key = %s", (key,))

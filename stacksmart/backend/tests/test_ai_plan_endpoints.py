@@ -1,5 +1,6 @@
 import threading
-from unittest.mock import AsyncMock
+from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,53 +10,71 @@ from app.middleware.auth import verify_user_token
 from app.services.ai_financial_planner import AIPlanError
 from tests.test_ai_financial_planner import _sample_plan
 
+PLAN_ID = UUID("00000000-0000-4000-8000-000000000001")
+
 
 @pytest.fixture
 def planning_client(monkeypatch):
     previous = dict(main.app.dependency_overrides)
     main.app.dependency_overrides[verify_user_token] = lambda: "synthetic-user"
-    reserve = AsyncMock(return_value="synthetic-generation")
-    complete = AsyncMock()
-    release = AsyncMock()
-    monkeypatch.setattr(main, "reserve_daily_generation", reserve)
-    monkeypatch.setattr(main, "complete_daily_generation", complete)
-    monkeypatch.setattr(main, "release_failed_generation", release)
+    reserve = Mock(return_value=PLAN_ID)
+    complete = Mock()
+    release = Mock()
+    monkeypatch.setattr(main.plan_service, "start_plan", reserve)
+    monkeypatch.setattr(main.plan_service, "complete_plan", complete)
+    monkeypatch.setattr(main.plan_service, "fail_plan", release)
     with TestClient(main.app) as client:
         yield client, reserve, complete, release
     main.app.dependency_overrides.clear()
     main.app.dependency_overrides.update(previous)
 
 
-def test_timeout_returns_cors_json_and_releases_quota(planning_client, monkeypatch):
+def test_timeout_returns_cors_json_and_records_the_failure(planning_client, monkeypatch):
     client, reserve, complete, release = planning_client
     def generate(request):
-        raise AIPlanError("The AI provider took too long to respond. Please try again shortly.", 504)
+        raise AIPlanError("The AI provider took too long to respond. Please try again shortly.", 504, "timeout")
     monkeypatch.setattr(main.ai_financial_planner, "generate_ai_financial_plan", generate)
     response = client.post("/api/plan/generate", json={"monthly_investment_amount": 300, "risk_tolerance": "moderate"}, headers={"Origin": "https://stacksmart.dev"})
     assert response.status_code == 504
     assert "took too long" in response.json()["detail"]
     assert response.headers["access-control-allow-origin"] == "https://stacksmart.dev"
-    reserve.assert_awaited_once()
-    complete.assert_not_awaited()
-    release.assert_awaited_once()
+    reserve.assert_called_once()
+    complete.assert_not_called()
+    release.assert_called_once_with("synthetic-user", PLAN_ID, "timeout")
+
+
+def test_unexpected_errors_are_stored_as_a_safe_code(planning_client, monkeypatch):
+    client, _reserve, _complete, release = planning_client
+    def generate(request):
+        raise ValueError("secret financial inputs")
+    monkeypatch.setattr(main.ai_financial_planner, "generate_ai_financial_plan", generate)
+    response = client.post("/api/plan/generate", json={"monthly_investment_amount": 300, "risk_tolerance": "moderate"})
+    assert response.status_code == 500 and "secret" not in response.text
+    release.assert_called_once_with("synthetic-user", PLAN_ID, "generation_failed")
 
 
 def test_generation_runs_off_event_loop_and_persists_once(planning_client, monkeypatch):
     client, reserve, complete, release = planning_client
     threads = {}
-    async def reserve_generation(**kwargs):
+    async def signed_in_user():  # async dependencies run on the event loop
         threads["event_loop"] = threading.get_ident()
-        return "synthetic-generation"
-    reserve.side_effect = reserve_generation
+        return "synthetic-user"
+    monkeypatch.setitem(main.app.dependency_overrides, verify_user_token, signed_in_user)
+    def record(name):
+        return lambda *args: threads.__setitem__(name, threading.get_ident()) or PLAN_ID
+    reserve.side_effect = record("reserve")
+    complete.side_effect = record("complete")
     def generate(request):
         threads["generation"] = threading.get_ident()
         return _sample_plan()
     monkeypatch.setattr(main.ai_financial_planner, "generate_ai_financial_plan", generate)
     response = client.post("/api/plan/generate", json={"monthly_investment_amount": 300, "risk_tolerance": "moderate"})
     assert response.status_code == 200
-    assert threads["generation"] != threads["event_loop"]
-    complete.assert_awaited_once()
-    release.assert_not_awaited()
+    assert response.json()["plan_id"] == str(PLAN_ID)
+    event_loop = threads.pop("event_loop")
+    assert set(threads) == {"reserve", "generation", "complete"} and event_loop not in threads.values()
+    complete.assert_called_once()
+    release.assert_not_called()
 
 
 @pytest.mark.parametrize("origin", [
@@ -90,30 +109,30 @@ def test_twelve_generations_are_accepted_without_daily_quota(planning_client,mon
     for _ in range(12):
         response=client.post("/api/plan/generate",json={"monthly_investment_amount":300,"risk_tolerance":"moderate"})
         assert response.status_code==200
-    assert reserve.await_count==complete.await_count==12
-    release.assert_not_awaited()
+    assert reserve.call_count==complete.call_count==12
+    release.assert_not_called()
 
 
 def test_status_uses_verified_user_and_unlimited_contract(planning_client,monkeypatch):
     client,*_=planning_client
-    status=AsyncMock(return_value={"unlimited":True,"limit":None,"remaining":None,"used_today":False,"used_count":12,"generation":None})
-    monkeypatch.setattr(main,"get_generation_status",status)
+    status=Mock(return_value={"unlimited":True,"limit":None,"remaining":None,"used_today":False,"used_count":12,"generation":None})
+    monkeypatch.setattr(main.plan_service,"get_generation_status",status)
     response=client.get("/api/plan/generate/status")
     assert response.status_code==200 and response.json()["unlimited"] is True
-    status.assert_awaited_once_with("synthetic-user")
+    status.assert_called_once_with("synthetic-user")
 
 
 @pytest.mark.parametrize("path,method",[("/api/plan/generate","post"),("/api/plan/generate/status","get")])
 def test_planning_requires_authentication(monkeypatch,path,method):
     previous=dict(main.app.dependency_overrides)
     main.app.dependency_overrides.pop(verify_user_token,None)
-    reserve=AsyncMock()
-    monkeypatch.setattr(main,"reserve_daily_generation",reserve)
+    reserve=Mock()
+    monkeypatch.setattr(main.plan_service,"start_plan",reserve)
     try:
         with TestClient(main.app) as client:
             response=client.post(path,json={"monthly_investment_amount":300,"risk_tolerance":"moderate"}) if method=="post" else client.get(path)
         assert response.status_code==401
-        reserve.assert_not_awaited()
+        reserve.assert_not_called()
     finally:
         main.app.dependency_overrides.clear()
         main.app.dependency_overrides.update(previous)
@@ -127,7 +146,7 @@ def test_invalid_nested_planning_loans_return_422(planning_client,loan):
     client,reserve,*_=planning_client
     response=client.post("/api/plan/generate",json={"monthly_investment_amount":500,"loans":[loan]})
     assert response.status_code==422
-    reserve.assert_not_awaited()
+    reserve.assert_not_called()
 
 
 def test_nonfinite_nested_loan_is_rejected_before_provider(planning_client):
@@ -136,7 +155,7 @@ def test_nonfinite_nested_loan_is_rejected_before_provider(planning_client):
     client,reserve,*_=planning_client
     response=client.post("/api/plan/generate",content='{"monthly_investment_amount":500,"loans":[{"principal":1e309,"minimum_payment":20,"interest_rate":0.05}]}',headers={"Content-Type":"application/json"})
     assert response.status_code==422
-    reserve.assert_not_awaited()
+    reserve.assert_not_called()
 
 
 @pytest.mark.parametrize("principal,payment", [(0, 0), (1000, 0)])
@@ -149,9 +168,9 @@ def test_simple_screen_rejects_hidden_saved_loan_context(planning_client, monkey
         "loans": [{"principal": principal, "minimum_payment": payment, "interest_rate": 0.05}],
     })
     assert response.status_code == 422
-    reserve.assert_not_awaited()
-    complete.assert_not_awaited()
-    release.assert_not_awaited()
+    reserve.assert_not_called()
+    complete.assert_not_called()
+    release.assert_not_called()
 
 
 def test_endpoint_only_supplies_amount_and_risk(planning_client, monkeypatch):
@@ -175,7 +194,7 @@ def test_endpoint_only_supplies_amount_and_risk(planning_client, monkeypatch):
 def test_simple_screen_requires_two_valid_inputs(planning_client, payload):
     client, reserve, *_ = planning_client
     assert client.post("/api/plan/generate", json=payload).status_code == 422
-    reserve.assert_not_awaited()
+    reserve.assert_not_called()
 
 
 def test_goal_is_optional_trimmed_and_forwarded_without_other_context(planning_client, monkeypatch):

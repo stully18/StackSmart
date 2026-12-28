@@ -1,71 +1,10 @@
-"""Unit tests for the Stock of the Day read-only query service."""
+"""Unit tests for the Stock of the Day performance summary.
+
+The queries themselves are covered in test_stock_jobs_database.py."""
 
 import pytest
 
 from app.services import stock_of_the_day_query_service as query_service
-
-
-class _FakeQuery:
-    def __init__(self, rows):
-        self._rows = rows
-
-    def select(self, *_args, **_kwargs):
-        return self
-
-    def order(self, *_args, **_kwargs):
-        return self
-
-    def limit(self, *_args, **_kwargs):
-        return self
-
-    def execute(self):
-        return type("Result", (), {"data": self._rows})()
-
-
-class _FakeTable:
-    def __init__(self, rows):
-        self._rows = rows
-
-    def select(self, *args, **kwargs):
-        return _FakeQuery(self._rows).select(*args, **kwargs)
-
-
-class _FakeClient:
-    def __init__(self, rows_by_table):
-        self._rows_by_table = rows_by_table
-
-    def table(self, name):
-        return _FakeTable(self._rows_by_table.get(name, []))
-
-
-def _patch_client(monkeypatch, rows_by_table):
-    monkeypatch.setattr(
-        query_service, "get_supabase_client", lambda: _FakeClient(rows_by_table)
-    )
-
-
-class TestGetLatestPick:
-    def test_returns_first_row(self, monkeypatch):
-        rows = [{"ticker": "AAPL", "pick_date": "2026-07-10"}]
-        _patch_client(monkeypatch, {"stock_of_the_day_picks": rows})
-
-        assert query_service.get_latest_pick() == rows[0]
-
-    def test_returns_none_when_empty(self, monkeypatch):
-        _patch_client(monkeypatch, {"stock_of_the_day_picks": []})
-
-        assert query_service.get_latest_pick() is None
-
-
-class TestGetPickHistory:
-    def test_returns_rows(self, monkeypatch):
-        rows = [
-            {"ticker": "AAPL", "pick_date": "2026-07-10"},
-            {"ticker": "MSFT", "pick_date": "2026-07-09"},
-        ]
-        _patch_client(monkeypatch, {"stock_of_the_day_picks": rows})
-
-        assert query_service.get_pick_history(30) == rows
 
 
 class TestGetPerformanceSummary:

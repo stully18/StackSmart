@@ -1,32 +1,55 @@
-from starlette.concurrency import run_in_threadpool
+import os
+from contextlib import asynccontextmanager
+from typing import Any, Dict, List
+from uuid import UUID
 
+import psycopg
 from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from datetime import datetime, timedelta
+from starlette.concurrency import run_in_threadpool
+
 from app.services.optimization_engine import calculate_optimization_path
-from app.models.schemas import OptimizationRequest, OptimizationResult, MultiLoanOptimizationRequest, MultiLoanOptimizationResult
-from app.services import plaid_service
+from app.models.schemas import (
+    EventRequest,
+    FeedbackRequest,
+    FinancialProfile,
+    FinancialProfileInput,
+    MeResponse,
+    MultiLoanOptimizationRequest,
+    MultiLoanOptimizationResult,
+    OptimizationRequest,
+    OptimizationResult,
+    SavedLoan,
+    SavedLoanInput,
+    SavedPlan,
+    UsernameRequest,
+)
+from app.services import account_service, ai_financial_planner, db, loan_service, plan_service
 from app.services import investment_planner
 from app.services import multi_loan_optimizer
 from app.middleware.auth import verify_user_token
-from app.services.user_service import save_financial_plan, get_user_plans, delete_plan
-from app.services import ai_financial_planner
-from app.services.ai_plan_limit import (
-    complete_daily_generation,
-    get_generation_status,
-    release_failed_generation,
-    reserve_daily_generation,
-)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    db.close_pool()
+
 
 app = FastAPI(
     title="StackSmart API",
     description="API for optimizing financial decisions: debt repayment vs investing",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
+
+# Routes whose 422 responses are one plain sentence. The default handler echoes
+# the submitted values, which here are personal financial data.
+SAVED_DATA_PATHS = ("/api/me", "/api/profile", "/api/loans", "/api/plans", "/api/events", "/api/feedback")
 
 
 @app.exception_handler(RequestValidationError)
@@ -34,9 +57,32 @@ async def planning_validation_error_handler(request: Request, exc: RequestValida
     if request.url.path == "/api/plan/generate":
         # Do not echo financial inputs, NaN, or infinity into JSON validation errors.
         return JSONResponse(status_code=422, content={"detail": "Enter a valid monthly amount, choose a risk level, and keep the optional goal under 500 characters."})
+    if request.url.path == "/api/me/username":
+        return JSONResponse(status_code=422, content={"detail": "Usernames need 3 to 20 letters, numbers or underscores."})
+    if request.url.path.startswith(SAVED_DATA_PATHS):
+        fields = sorted({
+            error["loc"][1] for error in exc.errors()
+            if error["type"] != "extra_forbidden" and len(error["loc"]) > 1 and isinstance(error["loc"][1], str)
+        })
+        detail = f"Check these fields: {', '.join(fields)}." if fields else "The request is not valid."
+        return JSONResponse(status_code=422, content={"detail": detail})
     return await request_validation_exception_handler(request, exc)
 
-import os
+
+@app.exception_handler(account_service.AccountGoneError)
+async def account_gone_handler(_request: Request, _exc: account_service.AccountGoneError):
+    return JSONResponse(status_code=401, content={"detail": "This account no longer exists."})
+
+
+@app.exception_handler(db.DatabaseNotConfiguredError)
+@app.exception_handler(psycopg.Error)
+async def database_error_handler(request: Request, exc: Exception):
+    # Log the kind of error only; database messages can quote the submitted values.
+    print(f"[ERROR] Database error on {request.method} {request.url.path}: {type(exc).__name__}")
+    if isinstance(exc, (psycopg.OperationalError, db.DatabaseNotConfiguredError)):
+        return JSONResponse(status_code=503, content={"detail": "StackSmart could not reach its database. Please try again shortly."})
+    return JSONResponse(status_code=500, content={"detail": "An internal error occurred."})
+
 
 # CORS for Next.js frontend
 _cors_origins = [
@@ -60,20 +106,16 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
 
 @app.get("/")
 async def root():
-    import os
-    plaid_configured = bool(os.getenv('PLAID_CLIENT_ID')) and bool(os.getenv('PLAID_SECRET'))
-
     return {
         "message": "StackSmart API",
         "version": "1.0.0",
-        "plaid_configured": plaid_configured,
         "endpoints": {
             "health": "/health",
             "optimize": "/api/optimize"
@@ -89,8 +131,8 @@ async def health_check():
         "version": "1.0.0",
         "environment": os.getenv("RAILWAY_ENVIRONMENT_NAME", os.getenv("ENVIRONMENT", "local")),
         "dependencies": {
-            "supabase_configured": bool(os.getenv("SUPABASE_URL")) and bool(os.getenv("SUPABASE_SERVICE_ROLE_KEY")),
-            "plaid_configured": bool(os.getenv("PLAID_CLIENT_ID")) and bool(os.getenv("PLAID_SECRET")),
+            "database_configured": bool(os.getenv("DATABASE_URL")),
+            "auth_configured": bool(os.getenv("NEON_AUTH_BASE_URL")),
             "market_data_configured": bool(os.getenv("ALPHA_VANTAGE_API_KEY")),
         },
     }
@@ -159,198 +201,6 @@ async def optimize_multi_loan(request: MultiLoanOptimizationRequest):
         raise HTTPException(status_code=500, detail="An internal error occurred.")
 
 
-# ============= Plaid Integration Endpoints =============
-
-class CreateLinkTokenRequest(BaseModel):
-    user_id: str
-    account_type: str = "banking"  # "banking" or "investment"
-
-class ExchangeTokenRequest(BaseModel):
-    public_token: str
-
-class GetTransactionsRequest(BaseModel):
-    access_token: str
-    days_back: int = 90
-
-class GetBalanceRequest(BaseModel):
-    access_token: str
-
-
-@app.post("/api/plaid/create-link-token")
-async def create_link_token(request: CreateLinkTokenRequest):
-    """
-    Create a Plaid Link token for initializing Plaid Link in the frontend.
-    Supports both banking and investment account connections.
-    """
-    try:
-        result = plaid_service.create_link_token(request.user_id, request.account_type)
-        return result
-    except Exception as e:
-        print(f"[ERROR] Plaid link token creation failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.post("/api/plaid/exchange-token")
-async def exchange_public_token(request: ExchangeTokenRequest):
-    """
-    Exchange a public token for an access token.
-    The access token should be stored securely and used for all future API calls.
-    """
-    try:
-        result = plaid_service.exchange_public_token(request.public_token)
-        return result
-    except Exception as e:
-        print(f"[ERROR] Token exchange failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.post("/api/plaid/balance")
-async def get_account_balance(request: GetBalanceRequest):
-    """
-    Get account balances for all connected accounts.
-    Useful for auto-filling the "spare cash" field.
-    """
-    try:
-        # Note: In production, you'd pass the access_token from a stored user record
-        # For now, we accept it in the request (NOT secure for production)
-        result = plaid_service.get_account_balance(request.access_token)
-        return result
-    except Exception as e:
-        print(f"[ERROR] Balance fetch failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.post("/api/plaid/transactions")
-async def get_transactions(request: GetTransactionsRequest):
-    """
-    Fetch transaction history and spending analysis.
-    """
-    try:
-        end_date = datetime.now()
-        start_date = end_date - timedelta(days=request.days_back)
-
-        transactions = plaid_service.get_transactions(
-            request.access_token,
-            start_date,
-            end_date
-        )
-
-        # Analyze spending pattern
-        analysis = plaid_service.analyze_spending_pattern(transactions)
-
-        return {
-            'transactions': transactions,
-            'analysis': analysis
-        }
-    except Exception as e:
-        print(f"[ERROR] Transaction fetch failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-# ============= Investment Analysis Endpoints =============
-
-class GetInvestmentDataRequest(BaseModel):
-    access_token: str
-    days_back: int = 365
-
-
-@app.post("/api/investments/holdings")
-async def get_investment_holdings(request: GetBalanceRequest):
-    """
-    Get current investment holdings (stocks, bonds, ETFs, etc.)
-    Shows portfolio composition, current values, and gains/losses.
-    """
-    try:
-        print(f"[DEBUG] Fetching investment holdings...")
-        result = plaid_service.get_investment_holdings(request.access_token)
-        print(f"[DEBUG] Found {result['holdings_count']} holdings")
-        return result
-    except Exception as e:
-        print(f"[ERROR] Investment holdings fetch failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.post("/api/investments/transactions")
-async def get_investment_transactions(request: GetInvestmentDataRequest):
-    """
-    Get investment transaction history (buys, sells, dividends, etc.)
-    """
-    try:
-        end_date = datetime.now()
-        start_date = end_date - timedelta(days=request.days_back)
-
-        print(f"[DEBUG] Fetching investment transactions from {start_date.date()} to {end_date.date()}...")
-        result = plaid_service.get_investment_transactions(
-            request.access_token,
-            start_date,
-            end_date
-        )
-        print(f"[DEBUG] Found {result['transaction_count']} investment transactions")
-        return result
-    except Exception as e:
-        print(f"[ERROR] Investment transactions fetch failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-@app.post("/api/investments/analyze")
-async def analyze_investments(request: GetInvestmentDataRequest):
-    """
-    Comprehensive investment analysis with personalized recommendations.
-
-    Returns:
-    - Investment health score (0-100)
-    - Diversification analysis
-    - Asset allocation breakdown
-    - Recurring deposit detection
-    - Fee analysis
-    - Personalized recommendations
-    """
-    try:
-        end_date = datetime.now()
-        start_date = end_date - timedelta(days=request.days_back)
-
-        print(f"[DEBUG] Running comprehensive investment analysis...")
-
-        # Fetch holdings and transactions
-        holdings = plaid_service.get_investment_holdings(request.access_token)
-        transactions = plaid_service.get_investment_transactions(
-            request.access_token,
-            start_date,
-            end_date
-        )
-
-        # Analyze investment behavior
-        analysis = plaid_service.analyze_investment_behavior(holdings, transactions)
-
-        # Combine all data
-        result = {
-            'holdings_summary': {
-                'total_value': holdings['total_value'],
-                'holdings_count': holdings['holdings_count'],
-                'accounts': holdings['accounts']
-            },
-            'holdings': holdings['holdings'],
-            'recent_transactions': transactions['transactions'][:10],  # Last 10 transactions
-            'analysis': analysis
-        }
-
-        print("[INFO] Investment analysis complete")
-        return result
-    except Exception as e:
-        print(f"[ERROR] Investment analysis failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
 # ============= Investment Planning Endpoints =============
 
 class CreateInvestmentPlanRequest(BaseModel):
@@ -392,76 +242,6 @@ async def create_investment_plan(request: CreateInvestmentPlanRequest):
         raise
     except Exception as e:
         print(f"[ERROR] Investment plan creation failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-# ============= Unified Dashboard Endpoint =============
-
-@app.post("/api/dashboard/complete-picture")
-async def get_complete_financial_picture(request: GetBalanceRequest):
-    """
-    MAIN ENDPOINT for unified dashboard.
-    
-    Gets everything in one call:
-    - Bank accounts (checking, savings)
-    - Investment holdings (stocks, ETFs, 401k, IRA)
-    - Student loans (balances, interest rates, minimum payments)
-    - Credit cards (balances, APRs, utilization)
-    - Net worth calculation
-    
-    Returns complete financial snapshot for the dashboard.
-    """
-    try:
-        print(f"[DEBUG] Fetching complete financial picture...")
-        result = plaid_service.get_complete_financial_picture(request.access_token)
-        print("[INFO] Complete financial picture fetched")
-        return result
-    except Exception as e:
-        print(f"[ERROR] Complete picture fetch failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail="An internal error occurred.")
-
-
-# ============= Action Plan Engine =============
-
-from app.services import action_planner
-
-class GenerateActionPlanRequest(BaseModel):
-    access_token: str
-    risk_tolerance: int = 7  # 1-10
-
-
-@app.post("/api/dashboard/action-plan")
-async def generate_action_plan(request: GenerateActionPlanRequest):
-    """
-    Generate intelligent action plan based on complete financial picture.
-    
-    Tells user EXACTLY what to do:
-    - Pay $X to Debt Y
-    - Invest $Z in Fund A
-    - Why (explains the math)
-    
-    Takes into account:
-    - Debt interest rates vs expected returns
-    - Emergency fund status
-    - Risk tolerance
-    """
-    try:
-        print(f"[DEBUG] Generating action plan with risk tolerance {request.risk_tolerance}...")
-
-        # Get complete financial picture
-        financial_data = plaid_service.get_complete_financial_picture(request.access_token)
-
-        # Generate action plan
-        plan = action_planner.generate_action_plan(financial_data, request.risk_tolerance)
-
-        print(f"[DEBUG] Action plan generated - {plan['summary']['total_actions']} actions")
-        return plan
-    except Exception as e:
-        print(f"[ERROR] Action plan generation failed: {str(e)}")
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="An internal error occurred.")
@@ -612,69 +392,140 @@ async def generate_financial_plan(
     request: SimplePlanRequest,
     user_id: str = Depends(verify_user_token),
 ):
-    """Generate an authenticated plan and track metadata without application quotas."""
+    """Generate a plan and save it with its allocations. There is no application quota."""
     # Only use the supplied amount, risk, and optional goal; never load hidden profile data.
     planning_request = PersonalizedPlanRequest(**request.model_dump(exclude_none=True))
     model = ai_financial_planner.DEFAULT_AI_MODEL
-    generation_id = None
+    plan_id = None
     try:
-        generation_id = await reserve_daily_generation(
-            user_id=user_id,
-            model=model,
-            request_payload=request.model_dump(mode="json"),
-        )
+        plan_id = await run_in_threadpool(plan_service.start_plan, user_id, request, model)
         print(f"[DEBUG] Generating AI plan model={model}")
 
         plan = await run_in_threadpool(ai_financial_planner.generate_ai_financial_plan, planning_request)
 
-        await complete_daily_generation(generation_id, plan.model_dump(mode="json"))
+        await run_in_threadpool(plan_service.complete_plan, user_id, plan_id, plan)
+        plan.plan_id = plan_id
         return plan
-    except HTTPException:
+    except account_service.AccountGoneError:
         raise
     except Exception as e:
         print(f"[ERROR] AI plan generation failed: {type(e).__name__}")
-        if generation_id:
+        is_known = isinstance(e, ai_financial_planner.AIPlanError)
+        if plan_id:
             try:
-                await release_failed_generation(generation_id, str(e))
+                await run_in_threadpool(
+                    plan_service.fail_plan, user_id, plan_id, e.category if is_known else "generation_failed"
+                )
             except Exception as release_error:
                 print(f"[WARN] Failed to finalize generation metadata: {type(release_error).__name__}")
-        if isinstance(e, ai_financial_planner.AIPlanError):
+        if is_known:
             raise HTTPException(status_code=e.status_code, detail=str(e))
         raise HTTPException(status_code=500, detail="AI plan generation is unavailable right now. Please try again later.")
 
 
 @app.get("/api/plan/generate/status")
-async def get_financial_plan_generation_status(user_id: str = Depends(verify_user_token)):
+def get_financial_plan_generation_status(user_id: str = Depends(verify_user_token)):
     """Report bounded generation metadata; generating remains unlimited."""
-    return await get_generation_status(user_id)
+    return plan_service.get_generation_status(user_id)
 
 
-# ============= User-Scoped Data Endpoints =============
+# ============= Account and Saved Data Endpoints =============
+# These are plain functions, so FastAPI runs their database calls in its thread
+# pool. The user ID always comes from the verified token.
 
-@app.post("/api/plans/save")
-async def save_plan(
-    request: Request,
-    user_id: str = Depends(verify_user_token)
-):
-    """Save a financial plan"""
-    body = await request.json()
-    result = await save_financial_plan(user_id, body["plan_name"], body["plan_type"], body["data"])
-    return {"success": True, "data": result}
+DELETED = {"deleted": True}
+RECORDED = {"recorded": True}
 
-@app.get("/api/plans")
-async def list_plans(user_id: str = Depends(verify_user_token)):
-    """Get all user's saved plans"""
-    plans = await get_user_plans(user_id)
-    return {"plans": plans}
 
-@app.delete("/api/plans/{plan_name}")
-async def delete_plan_endpoint(
-    plan_name: str,
-    user_id: str = Depends(verify_user_token)
-):
-    """Delete a saved plan"""
-    result = await delete_plan(user_id, plan_name)
-    return result
+@app.get("/api/me", response_model=MeResponse)
+def get_me(user_id: str = Depends(verify_user_token)):
+    return account_service.get_me(user_id)
+
+
+@app.put("/api/me/username", response_model=MeResponse)
+def choose_username(request: UsernameRequest, user_id: str = Depends(verify_user_token)):
+    try:
+        return account_service.set_username(user_id, request.username)
+    except account_service.UsernameTakenError:
+        raise HTTPException(status_code=409, detail="That username is taken.") from None
+
+
+@app.delete("/api/me")
+def delete_me(user_id: str = Depends(verify_user_token)) -> Dict[str, bool]:
+    """Delete the account and its data. Safe to call again if a call fails."""
+    account_service.delete_account(user_id)
+    return DELETED
+
+
+@app.get("/api/profile", response_model=FinancialProfile)
+def get_profile(user_id: str = Depends(verify_user_token)):
+    return account_service.get_profile(user_id)
+
+
+@app.put("/api/profile", response_model=FinancialProfile)
+def save_profile(request: FinancialProfileInput, user_id: str = Depends(verify_user_token)):
+    return account_service.save_profile(user_id, request)
+
+
+@app.get("/api/loans", response_model=Dict[str, List[SavedLoan]])
+def list_loans(user_id: str = Depends(verify_user_token)):
+    return {"loans": loan_service.list_loans(user_id)}
+
+
+@app.put("/api/loans/{loan_id}", response_model=SavedLoan)
+def save_loan(loan_id: UUID, request: SavedLoanInput, user_id: str = Depends(verify_user_token)):
+    loan = loan_service.save_loan(user_id, loan_id, request)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="Loan not found.")
+    return loan
+
+
+@app.delete("/api/loans/{loan_id}")
+def delete_loan(loan_id: UUID, user_id: str = Depends(verify_user_token)) -> Dict[str, bool]:
+    if not loan_service.delete_loan(user_id, loan_id):
+        raise HTTPException(status_code=404, detail="Loan not found.")
+    return DELETED
+
+
+@app.get("/api/plans", response_model=Dict[str, List[SavedPlan]])
+def list_plans(user_id: str = Depends(verify_user_token)):
+    return {"plans": plan_service.list_plans(user_id)}
+
+
+@app.get("/api/plans/{plan_id}", response_model=SavedPlan)
+def get_plan(plan_id: UUID, user_id: str = Depends(verify_user_token)):
+    plan = plan_service.get_plan(user_id, plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Plan not found.")
+    return plan
+
+
+@app.delete("/api/plans/{plan_id}")
+def delete_plan(plan_id: UUID, user_id: str = Depends(verify_user_token)) -> Dict[str, bool]:
+    if not plan_service.delete_plan(user_id, plan_id):
+        raise HTTPException(status_code=404, detail="Plan not found.")
+    return DELETED
+
+
+@app.post("/api/events", status_code=201)
+def log_event(request: EventRequest, user_id: str = Depends(verify_user_token)) -> Dict[str, bool]:
+    account_service.log_event(user_id, request.event_type)
+    return RECORDED
+
+
+@app.post("/api/feedback", status_code=201)
+def save_feedback(request: FeedbackRequest, user_id: str = Depends(verify_user_token)) -> Dict[str, bool]:
+    account_service.save_feedback(user_id, request)
+    return RECORDED
+
+
+@app.get("/api/admin/stats")
+def get_admin_stats(user_id: str = Depends(verify_user_token)) -> Dict[str, Any]:
+    """Site totals. The role is checked in the database on every request."""
+    stats = account_service.get_admin_stats(user_id)
+    if stats is None:
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    return stats
 
 
 # ============= Stock of the Day Endpoints =============

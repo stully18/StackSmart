@@ -1,6 +1,8 @@
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from typing import List, Optional, Literal
+from datetime import datetime
 from enum import Enum
+from uuid import UUID
 
 
 class LoanType(str, Enum):
@@ -148,7 +150,8 @@ class SimplePlanRequest(BaseModel):
     @field_validator("goal")
     @classmethod
     def normalize_goal(cls, value):
-        return value.strip() or None if value is not None else None
+        # Postgres text cannot hold NUL characters.
+        return value.replace("\x00", "").strip() or None if value is not None else None
 
 
 class SavingsRecommendation(BaseModel):
@@ -256,6 +259,7 @@ class AdvisorAssumptions(BaseModel):
 
 
 class PersonalizedPlanResult(BaseModel):
+    plan_id: Optional[UUID] = None
     projection: Optional[InvestmentProjection] = None
     savings_recommendation: Optional[SavingsRecommendation] = None
     ai_model: Optional[str] = None
@@ -284,3 +288,97 @@ class PersonalizedPlanResult(BaseModel):
     stock_idea_message: Optional[str] = "No verified recent stock research idea is available."
     advisor_assumptions: Optional[AdvisorAssumptions] = None
     plan_source: str = Field(default="rule_based", description="ai | rule_based")
+
+
+# ============= Account and Saved Data Models =============
+# Field names match the database columns.
+
+class SavedDataInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+
+class UsernameRequest(SavedDataInput):
+    username: str = Field(pattern=r"^[A-Za-z0-9_]{3,20}$")
+
+
+class MeResponse(BaseModel):
+    user_id: UUID
+    username: Optional[str]
+    is_admin: bool
+
+
+class FinancialProfileInput(SavedDataInput):
+    """Any answer may be blank. A save replaces the whole profile, so a missing field becomes null."""
+    monthly_budget: Optional[float] = Field(default=None, ge=0, le=1e9)
+    current_savings: Optional[float] = Field(default=None, ge=0, le=1e12)
+    has_emergency_fund: Optional[bool] = None
+    risk_level: Optional[RiskTolerance] = None
+    goal_code: Optional[FinancialGoal] = None
+    time_horizon_years: Optional[int] = Field(default=None, ge=1, le=50)
+
+
+class FinancialProfile(BaseModel):
+    """A null field has not been answered; all are null before the first save."""
+    monthly_budget: Optional[float] = None
+    current_savings: Optional[float] = None
+    has_emergency_fund: Optional[bool] = None
+    risk_level: Optional[RiskTolerance] = None
+    goal_code: Optional[FinancialGoal] = None
+    time_horizon_years: Optional[int] = None
+    updated_at: Optional[datetime] = None
+
+
+class SavedLoanInput(SavedDataInput):
+    loan_type: LoanType
+    loan_name: str = Field(min_length=1, max_length=120, pattern=r"^[^\x00]+$")
+    principal: float = Field(ge=0, le=1e11)
+    interest_rate_percent: float = Field(ge=0, le=100, description="Annual rate as a percentage, e.g. 6.5")
+    minimum_payment: float = Field(ge=0, le=1e9)
+    term_months: Optional[int] = Field(default=None, gt=0, le=1200)
+    sort_order: int = Field(default=0, ge=0, le=100000)
+
+
+class SavedLoan(BaseModel):
+    loan_id: UUID
+    loan_type: LoanType
+    loan_name: str
+    principal: float
+    interest_rate_percent: float
+    minimum_payment: float
+    term_months: Optional[int]
+    sort_order: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class SavedPlanAllocation(BaseModel):
+    ticker: str
+    name: str
+    category: str
+    percentage: float
+    monthly_amount: float
+    reason: Optional[str]
+    price_at_recommendation: Optional[float]
+
+
+class SavedPlan(BaseModel):
+    plan_id: UUID
+    risk_level: RiskTolerance
+    monthly_amount: float
+    goal_text: Optional[str]
+    status: str
+    ai_model: Optional[str]  # null = rule-based
+    error_code: Optional[str]
+    created_at: datetime
+    completed_at: Optional[datetime]
+    allocations: List[SavedPlanAllocation]
+
+
+class EventRequest(SavedDataInput):
+    # Everything else is recorded by the backend when it happens.
+    event_type: Literal["sign_in", "sign_out"]
+
+
+class FeedbackRequest(SavedDataInput):
+    source: str = Field(min_length=1, max_length=120, pattern=r"^[^\x00]+$")
+    reaction: Literal["useful", "confusing", "missing-context", "bug"]

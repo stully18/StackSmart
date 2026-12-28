@@ -2,58 +2,52 @@
 
 Kept separate from stock_of_the_day_service.py (pure scoring computation) and
 stock_of_the_day_data_provider.py (external market data + cache) — this
-module only reads what the cron job has already written to Supabase.
+module only reads what the cron job has already written to the database.
 """
 
-import os
 from typing import Dict, List, Optional
 
-from supabase import create_client, Client
+from app.services import db
+
+PICK_COLUMNS = "pick_date::text AS pick_date, ticker, composite_score, factor_breakdown, created_at"
+PERFORMANCE_COLUMNS = (
+    "pick_date::text AS pick_date, ticker, price_at_pick, price_1d, price_5d, price_20d, "
+    "return_1d, return_5d, return_20d, spy_return_1d, spy_return_5d, spy_return_20d"
+)
 
 
-def get_supabase_client() -> Client:
-    url = os.getenv("SUPABASE_URL")
-    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
-    return create_client(url, key)
-
-
-def get_latest_pick(*, client: Client | None = None) -> Optional[Dict]:
+def get_latest_pick() -> Optional[Dict]:
     """Most recent Stock of the Day pick, or None if the cron job hasn't run yet."""
-    supabase = client if client is not None else get_supabase_client()
-    result = (
-        supabase.table("stock_of_the_day_picks")
-        .select("*")
-        .order("pick_date", desc=True)
-        .limit(1)
-        .execute()
-    )
-    return result.data[0] if result.data else None
+    picks = get_pick_history(1)
+    return picks[0] if picks else None
+
+
+def get_pick(pick_date: str) -> Optional[Dict]:
+    with db.transaction() as conn:
+        return conn.execute(
+            f"SELECT {PICK_COLUMNS} FROM stock_pick_results WHERE pick_date = %s", (pick_date,)
+        ).fetchone()
 
 
 def get_pick_history(days: int = 30) -> List[Dict]:
     """Most recent `days` picks, newest first."""
-    supabase = get_supabase_client()
-    result = (
-        supabase.table("stock_of_the_day_picks")
-        .select("*")
-        .order("pick_date", desc=True)
-        .limit(days)
-        .execute()
-    )
-    return result.data
+    with db.transaction() as conn:
+        return conn.execute(
+            f"SELECT {PICK_COLUMNS} FROM stock_pick_results ORDER BY stock_pick_results.pick_date DESC LIMIT %s",
+            (days,),
+        ).fetchall()
 
 
 def get_performance_history(days: int = 90) -> List[Dict]:
     """Most recent `days` backfilled performance rows, newest first."""
-    supabase = get_supabase_client()
-    result = (
-        supabase.table("stock_of_the_day_performance")
-        .select("*")
-        .order("pick_date", desc=True)
-        .limit(days)
-        .execute()
-    )
-    return result.data
+    with db.transaction() as conn:
+        return conn.execute(
+            f"""
+            SELECT {PERFORMANCE_COLUMNS} FROM stock_pick_performance
+            ORDER BY stock_pick_performance.pick_date DESC LIMIT %s
+            """,
+            (days,),
+        ).fetchall()
 
 
 def get_performance_summary(records: List[Dict]) -> Dict:
