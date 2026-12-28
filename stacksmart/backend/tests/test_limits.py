@@ -214,6 +214,9 @@ class TestRateLimit:
             asyncio.run(limits.limit_public_requests(limits.Request(scope)))
         assert len(limits._windows) <= 6
 
+    def test_generation_has_its_own_threads_and_more_than_the_shared_pool(self):
+        assert main.AI_GENERATION_THREADS.total_tokens == 64
+
     def test_ai_plan_generation_is_never_limited(self):
         limited = {r.path for r in main.app.routes for d in getattr(r, "dependencies", [])
                    if d.dependency is limits.limit_public_requests}

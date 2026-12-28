@@ -3,11 +3,18 @@
 Requests go through the real token check and the API's restricted database role.
 """
 
+import asyncio
+import threading
+import time
 from uuid import uuid4
 
+import httpx
 import psycopg
 import pytest
+from anyio import CapacityLimiter
 
+from app import main
+from app.models.schemas import SimplePlanRequest
 from app.services import account_service, ai_financial_planner, db, fund_price_service, plan_service
 from tests.test_ai_financial_planner import _sample_plan
 
@@ -47,16 +54,16 @@ class TestAccount:
         # Two requests on one UTC day are one visit.
         assert _events(owner, user.user_id) == ["account_created", "daily_visit"]
 
-    def test_unrecorded_visit_does_not_break_the_page(self, api, make_user, owner, monkeypatch):
+    def test_failed_housekeeping_does_not_break_the_page(self, api, make_user, owner, monkeypatch):
         user, real_transaction, opened = api(make_user()), db.transaction, []
 
-        def second_fails(user_id=None):
+        def later_ones_fail(user_id=None):
             opened.append(user_id)
-            if len(opened) == 2:
+            if len(opened) >= 2:  # the visit, then the clean-up of abandoned plans
                 raise psycopg.OperationalError("connection lost")
             return real_transaction(user_id)
 
-        monkeypatch.setattr(db, "transaction", second_fails)
+        monkeypatch.setattr(db, "transaction", later_ones_fail)
         assert user.get("/api/me").status_code == 200
         assert _events(owner, user.user_id) == ["account_created"]
 
@@ -182,7 +189,8 @@ class TestLoans:
         assert updated["principal"] == 9000 and updated["term_months"] is None
         assert updated["created_at"] == body["created_at"] and updated["updated_at"] > body["updated_at"]
         assert user.get("/api/loans").json() == {"loans": [updated]}
-        assert _events(owner, user.user_id) == ["account_created", "loan_added", "loan_saved"]
+        # The first two share a transaction, and so a timestamp.
+        assert sorted(_events(owner, user.user_id)) == ["account_created", "loan_added", "loan_saved"]
 
     def test_listed_in_sort_order(self, api, make_user):
         user = api(make_user())
@@ -278,6 +286,94 @@ class TestPlans:
         assert as_dict(saved["allocations"]) == as_dict(generated["target_allocation"])
         assert round(sum(row["monthly_amount"] for row in saved["allocations"]), 2) == saved["monthly_amount"]
 
+    def _pending(self, user, owner, age):
+        user.get("/api/me")
+        request = SimplePlanRequest(monthly_investment_amount=100, risk_tolerance="moderate", goal="private reason")
+        plan_id = plan_service.start_plan(user.user_id, request, "model")
+        owner.execute("UPDATE plans SET created_at = now() - %s::interval WHERE plan_id = %s", (age, plan_id))
+        return plan_id
+
+    def _row(self, owner, plan_id):
+        return owner.execute(
+            "SELECT status, error_code, goal_text, completed_at IS NOT NULL, "
+            "(SELECT count(*) FROM plan_allocations a WHERE a.plan_id = p.plan_id) FROM plans p WHERE plan_id = %s",
+            (plan_id,)).fetchone()
+
+    def test_abandoned_plan_is_failed_on_the_users_next_visit(self, api, make_user, owner):
+        user, other = api(make_user()), api(make_user())
+        abandoned = self._pending(user, owner, "61 minutes")
+        running = self._pending(user, owner, "59 minutes")
+        others = self._pending(other, owner, "2 hours")
+        finished = self._generate(user, goal="kept").json()["plan_id"]
+        owner.execute("UPDATE plans SET created_at = now() - interval '2 hours' WHERE plan_id = %s", (finished,))
+
+        assert user.get("/api/me").status_code == 200
+
+        assert self._row(owner, abandoned) == ("failed", "interrupted", None, True, 0)
+        assert self._row(owner, running) == ("pending", None, "private reason", False, 0)
+        assert self._row(owner, others)[0] == "pending"
+        assert self._row(owner, finished)[:3] == ("completed", None, "kept")
+
+    def test_late_finish_leaves_an_expired_plan_failed(self, api, make_user, owner):
+        user = api(make_user())
+        plan_id = self._pending(user, owner, "2 hours")
+        user.get("/api/me")
+        expired = self._row(owner, plan_id)
+        with pytest.raises(plan_service.PlanNotPendingError):
+            plan_service.complete_plan(user.user_id, plan_id, _sample_plan())
+        plan_service.fail_plan(user.user_id, plan_id, "generation_failed")
+        assert self._row(owner, plan_id) == expired == ("failed", "interrupted", None, True, 0)
+        assert user.get("/api/plans").json() == {"plans": []}
+
+    def test_saved_data_stays_fast_while_generations_are_stuck(self, client, make_user, issuer, monkeypatch):
+        """More stuck generations than threads: the rest queue, nobody is refused,
+        and no database connection is held (the pool here has only two)."""
+        db.close_pool()
+        monkeypatch.setenv("DATABASE_POOL_SIZE", "2")
+        monkeypatch.setattr(main, "AI_GENERATION_THREADS", CapacityLimiter(45))  # above the shared pool's 40
+        release, lock, running = threading.Event(), threading.Lock(), []
+
+        def stuck(request):
+            with lock:
+                running.append(1)
+            release.wait(60)
+            return _sample_plan()
+
+        monkeypatch.setattr(ai_financial_planner, "generate_ai_financial_plan", stuck)
+        busy, other = issuer.headers(make_user()), issuer.headers(make_user())
+        body = {"monthly_investment_amount": 100, "risk_tolerance": "moderate"}
+
+        async def scenario():
+            transport = httpx.ASGITransport(app=main.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=None) as http:
+                generations = [asyncio.create_task(http.post("/api/plan/generate", json=body, headers=busy))
+                               for _ in range(55)]
+                try:
+                    for _ in range(400):
+                        if len(running) == 45:
+                            break
+                        await asyncio.sleep(0.1)
+                    stuck_count, times = len(running), {}
+                    for path in ("/api/me", "/api/loans", "/api/profile", "/api/plans"):
+                        for headers in (busy, other):
+                            started = time.monotonic()
+                            response = await asyncio.wait_for(http.get(path, headers=headers), 10)
+                            assert response.status_code == 200
+                            times[path] = max(times.get(path, 0), time.monotonic() - started)
+                    still_stuck = len(running)
+                finally:
+                    release.set()
+                return stuck_count, still_stuck, times, await asyncio.gather(*generations)
+
+        try:
+            stuck_count, still_stuck, times, responses = asyncio.run(scenario())
+        finally:
+            db.close_pool()
+        print("slowest seconds while stuck:", {path: round(value, 2) for path, value in times.items()})
+        assert stuck_count == still_stuck == 45
+        assert max(times.values()) < 3
+        assert [response.status_code for response in responses] == [200] * 55
+
     def test_savings_plan_is_one_hysa_row(self, api, make_user):
         user = api(make_user())
         plan_id = self._generate(user, risk="conservative").json()["plan_id"]
@@ -319,7 +415,8 @@ class TestEventsFeedbackAndAdmin:
         user = api(make_user())
         assert user.post("/api/events", json={"event_type": "sign_in"}).status_code == 201
         assert user.post("/api/feedback", json={"source": "debt_optimizer", "reaction": "useful"}).status_code == 201
-        assert _events(owner, user.user_id) == ["account_created", "sign_in", "feedback_submitted"]
+        # The first two share a transaction, and so a timestamp.
+        assert sorted(_events(owner, user.user_id)) == ["account_created", "feedback_submitted", "sign_in"]
         assert owner.execute(
             "SELECT source, reaction FROM feedback WHERE user_id = %s", (user.user_id,)
         ).fetchall() == [("debt_optimizer", "useful")]

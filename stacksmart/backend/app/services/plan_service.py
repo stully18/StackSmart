@@ -1,6 +1,6 @@
 """Plan generation records and plan history. There is no generation quota."""
 
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
@@ -12,6 +12,8 @@ from app.services.account_service import ensure_user, record_event
 
 SAVINGS_TICKER = "HYSA"
 HISTORY_LIMIT = 100
+# A generation normally ends within about 75 seconds of its row being created.
+ABANDONED_AFTER = timedelta(hours=1)
 PLAN_COLUMNS = (
     "plan_id, risk_level, monthly_amount, goal_text, status, ai_model, error_code, created_at, completed_at"
 )
@@ -85,6 +87,25 @@ def fail_plan(user_id: str, plan_id: UUID, error_code: str) -> None:
             """,
             (error_code, plan_id, user_id),
         )
+
+
+def expire_abandoned_plans(user_id: str) -> None:
+    """Fail this user's plans that were cut off by a server stop, and erase their
+    goals. Never raises: it runs alongside /api/me.
+
+    If a generation somehow finishes after this, complete_plan and fail_plan
+    find no pending row and change nothing, so the plan stays failed."""
+    try:
+        with db.transaction(user_id) as conn:
+            conn.execute(
+                """
+                UPDATE plans SET status = 'failed', error_code = 'interrupted', goal_text = NULL, completed_at = now()
+                WHERE user_id = %s AND status = 'pending' AND created_at < now() - %s
+                """,
+                (user_id, ABANDONED_AFTER),
+            )
+    except Exception as e:
+        print(f"[WARN] Abandoned plans not cleaned up: {type(e).__name__}")
 
 
 def get_generation_status(user_id: str) -> Dict[str, Any]:

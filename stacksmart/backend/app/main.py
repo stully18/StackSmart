@@ -10,7 +10,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.concurrency import run_in_threadpool
 
 from app.services.optimization_engine import calculate_optimization_path
 from app.models.schemas import (
@@ -40,6 +39,14 @@ from app.middleware.limits import BodySizeLimitMiddleware, limit_public_requests
 # cannot use up the thread pool that every other route depends on.
 YAHOO_THREAD = CapacityLimiter(1)
 ALPHA_VANTAGE_THREAD = CapacityLimiter(1)
+
+# AI generations have their own threads, so stuck ones cannot take those of
+# other routes. This is not a quota: a request over the number waits its turn
+# and is never refused. A generation can take 65 seconds plus saving, and the
+# browser gives up at 120, so anything queued behind a full set of slow ones may
+# be too late. The number is therefore high, which is cheap: the threads only
+# wait on the network and hold no database connection while they do.
+AI_GENERATION_THREADS = CapacityLimiter(64)
 
 
 @asynccontextmanager
@@ -308,15 +315,23 @@ async def generate_financial_plan(
     """Generate a plan and save it with its allocations. There is no application quota."""
     # Only use the supplied amount, risk, and optional goal; never load hidden profile data.
     planning_request = PersonalizedPlanRequest(**request.model_dump(exclude_none=True))
+    return await to_thread.run_sync(
+        _generate_and_save_plan, user_id, request, planning_request, limiter=AI_GENERATION_THREADS
+    )
+
+
+def _generate_and_save_plan(
+    user_id: str, request: SimplePlanRequest, planning_request: PersonalizedPlanRequest
+) -> PersonalizedPlanResult:
+    """The whole generation, in one thread. The plan row is created here, once
+    the request has its turn, so a queued request is never an old pending row."""
     model = ai_financial_planner.DEFAULT_AI_MODEL
     plan_id = None
     try:
-        plan_id = await run_in_threadpool(plan_service.start_plan, user_id, request, model)
+        plan_id = plan_service.start_plan(user_id, request, model)
         print(f"[DEBUG] Generating AI plan model={model}")
-
-        plan = await run_in_threadpool(ai_financial_planner.generate_ai_financial_plan, planning_request)
-
-        await run_in_threadpool(plan_service.complete_plan, user_id, plan_id, plan)
+        plan = ai_financial_planner.generate_ai_financial_plan(planning_request)
+        plan_service.complete_plan(user_id, plan_id, plan)
         plan.plan_id = plan_id
         return plan
     except account_service.AccountGoneError:
@@ -326,9 +341,7 @@ async def generate_financial_plan(
         is_known = isinstance(e, ai_financial_planner.AIPlanError)
         if plan_id:
             try:
-                await run_in_threadpool(
-                    plan_service.fail_plan, user_id, plan_id, e.category if is_known else "generation_failed"
-                )
+                plan_service.fail_plan(user_id, plan_id, e.category if is_known else "generation_failed")
             except Exception as release_error:
                 print(f"[WARN] Failed to finalize generation metadata: {type(release_error).__name__}")
         if is_known:
@@ -352,7 +365,9 @@ RECORDED = {"recorded": True}
 
 @app.get("/api/me", response_model=MeResponse)
 def get_me(user_id: str = Depends(verify_user_token)):
-    return account_service.get_me(user_id)
+    me = account_service.get_me(user_id)
+    plan_service.expire_abandoned_plans(user_id)
+    return me
 
 
 @app.put("/api/me/username", response_model=MeResponse)
