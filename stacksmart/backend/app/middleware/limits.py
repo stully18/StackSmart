@@ -66,11 +66,11 @@ _windows_lock = threading.Lock()
 def client_address(request: Request) -> str:
     """The address to count against.
 
-    Railway's edge replaces any X-Real-IP the caller sends, so it is trusted
+    Vercel's edge replaces any X-Real-IP the caller sends, so it is trusted
     there and nowhere else. X-Forwarded-For is never used. A missing, repeated
     or malformed value falls into one shared bucket.
     """
-    if os.getenv("RAILWAY_ENVIRONMENT_NAME"):
+    if os.getenv("VERCEL"):
         values = request.headers.getlist("x-real-ip")
         raw = values[0] if len(values) == 1 else ""
     else:
@@ -87,7 +87,7 @@ def client_address(request: Request) -> str:
 
 async def limit_public_requests(request: Request) -> None:
     """Dependency for signed-out compute and market routes. Counts per API
-    process. Never use it on AI plan generation, which has no limits."""
+    process, so several running copies each allow the full number. Never use it on AI plan generation, which has no limits."""
     now = time.time()
     minute = int(now // 60)
     client = client_address(request)

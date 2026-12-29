@@ -8,7 +8,7 @@ composite score. Highest composite score wins.
 This module is pure computation (plus a thin yfinance fetch helper for the
 Phase 1 demo). Phase 2 wraps Alpha Vantage calls (news sentiment, analyst
 revisions) in a Postgres-backed cache; Phase 3 exposes this via FastAPI;
-Phase 5 schedules it as a Railway cron job.
+A schedule in vercel.json runs it on weekdays.
 """
 
 import math

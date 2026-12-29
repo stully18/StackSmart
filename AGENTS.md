@@ -11,7 +11,7 @@
 
 ## MCP Connections and Deployments
 
-- At the start of every task, check which project MCP connections are available. StackSmart uses Vercel for the frontend, Railway for the backend, and Neon for the database and authentication (Neon Auth).
+- At the start of every task, check which project MCP connections are available. StackSmart uses Vercel for the frontend (project `stacksmart`) and the backend (project `stacksmart-api`), and Neon for the database and authentication (Neon Auth).
 - Before operating on a service, verify its MCP connection with a read-only request and confirm the StackSmart project and target environment. Prefer the relevant MCP tools for service operations.
 - If a connection is missing or fails, report the limitation and use an available authenticated CLI or other supported fallback when possible. Do not assume an advertised tool is connected or claim an unverified operation succeeded.
 - For any deployment triggered by the task, monitor each affected service until it reaches a successful terminal state. Inspect build and runtime logs when failures occur, fix task-related problems, and verify the resulting deployment corresponds to the intended commit and environment.
@@ -54,7 +54,7 @@
 - Treat database URLs, the Neon Auth cookie secret, and provider API keys as secrets. The API connects as the restricted `stacksmart_api` role, never the owner, and sets `app.user_id` in each transaction for row-level security.
 - Admin access comes from the role in Neon Auth and is checked by the backend on every request. Never hard-code an admin email.
 - AI plan generation uses OpenRouter with the fixed free Nemotron model and has no application per-user generation quota. Preserve authentication, user ownership, UUID-based generation tracking, and safe failure diagnostics. Provider limits still apply; do not reintroduce application quotas without a user request.
-- Stock of the Day jobs run separately from FastAPI. Preserve their date, trading-day, idempotency, and persistence behavior when changing them.
+- Stock of the Day jobs are started by Vercel Schedules (`stacksmart/backend/vercel.json`) through `/api/jobs/*`, which require `CRON_SECRET`. They must finish within the 300-second function limit. Preserve their date, trading-day, idempotency, and persistence behavior when changing them.
 
 ## Database and Migrations
 

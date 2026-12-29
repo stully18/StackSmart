@@ -1,0 +1,30 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["cle1"],
+  "functions": {
+    "app/main.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{tests/**,scripts/**,migrations/**}"
+    }
+  },
+  "schedules": {
+    "morning-pick": {
+      "schedule": "5 10 * * 1-5",
+      "timezone": "America/New_York",
+      "path": "/api/jobs/morning-pick",
+      "requestMethod": "GET"
+    },
+    "morning-pick-retry": {
+      "schedule": "25 10 * * 1-5",
+      "timezone": "America/New_York",
+      "path": "/api/jobs/morning-pick",
+      "requestMethod": "GET"
+    },
+    "eod-backfill": {
+      "schedule": "0 17 * * 1-5",
+      "timezone": "America/New_York",
+      "path": "/api/jobs/eod-backfill",
+      "requestMethod": "GET"
+    }
+  }
+}

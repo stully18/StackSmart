@@ -6,7 +6,7 @@
 2. Skip if run outside the intended ET execution window (see SCHEDULING
    below) — a no-op, not a failure.
 3. Unless force=True, skip if a pick already exists for the date — a retry
-   (e.g. a redeployed cron trigger) must not silently overwrite an
+   (e.g. the second daily trigger) must not silently overwrite an
    already-published pick with a possibly-different result.
 4. Pre-filter the watchlist to a shortlist (candidate_prefilter_service).
 5. Fetch price/volume/analyst/news data per shortlisted ticker (Phase 2
@@ -26,26 +26,18 @@
 FAILURE HANDLING: an empty shortlist, missing SPY data, or zero scorable
 candidates are genuine failures (something's actually broken), not benign
 skips — they raise MorningPickJobError, and __main__ turns that into a
-non-zero exit so Railway marks the run failed instead of silently "passing"
+non-zero exit (and the job route into a 500) so the run is marked failed instead of silently "passing"
 with no pick written. A non-trading day or an out-of-window run is not a
 failure and exits 0.
 
-SCHEDULING: Railway cron schedules are fixed UTC and don't shift for US
-DST, so a single UTC schedule can't stay pinned to a fixed ET time
-year-round. Work around it by registering the cron trigger TWICE — once for
-each DST regime — and let this job's own ET-based window check discard
-whichever trigger fires at the wrong actual ET time:
-    10:05 ET target (chosen over 9:35 ET so volume anomaly isn't scored off
-    just the first 5 minutes of trading):
-      - EDT (Mar-Nov): cron `5 14 * * 1-5`  (14:05 UTC = 10:05 ET)
-      - EST (Nov-Mar): cron `5 15 * * 1-5`  (15:05 UTC = 10:05 ET)
-Both are configured on the same Railway service; on any given day only the
-one matching the current ET offset falls inside EXECUTION_WINDOW below, and
-the other exits 0 immediately as a no-op.
+SCHEDULING: Vercel calls /api/jobs/morning-pick on weekdays (backend/vercel.json),
+in New York time, so daylight saving needs no handling. The target is 10:05 ET
+rather than 9:35 so volume anomaly isn't scored off just the first 5 minutes of
+trading. On the Hobby plan a run may start up to 15 minutes late. Vercel does not
+retry a failed run, so a second one follows at 10:25; it does nothing when the
+first published a pick. Both fall inside EXECUTION_WINDOW below.
 
 Run manually: python -m app.jobs.morning_pick_job
-Scheduled via Railway cron (set on the service in the Railway dashboard —
-there's no single railway.json across services for per-service cron).
 """
 
 import math
@@ -79,9 +71,8 @@ from app.services.stock_of_the_day_service import (
 NYSE = mcal.get_calendar("NYSE")
 EASTERN = ZoneInfo("America/New_York")
 
-# Wide enough to comfortably contain the 10:05 ET target from either of the
-# two DST-regime cron triggers described above, narrow enough to reject a
-# trigger firing at the wrong UTC-offset assumption (e.g. 9:05 or 11:05 ET).
+# Contains both daily triggers and their 15-minute start delay, and rejects a run
+# at the wrong time of day.
 EXECUTION_WINDOW = (time(9, 45), time(10, 45))
 
 # A pick can win outright only if at least this fraction of the total

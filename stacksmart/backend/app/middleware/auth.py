@@ -4,6 +4,7 @@ Everything fails closed: a token is accepted only when its signature, issuer,
 audience, expiry and user ID all check out.
 """
 
+import hmac
 import os
 import threading
 import time
@@ -131,3 +132,12 @@ def verify_user_token(request: Request) -> str:
     except AuthUnavailableError as e:
         print(f"[ERROR] Token verification unavailable: {e}")
         raise HTTPException(status_code=503, detail="Sign-in could not be checked. Please try again shortly.") from None
+
+
+def verify_scheduler(request: Request) -> None:
+    """FastAPI dependency: only Vercel's scheduler, which sends CRON_SECRET, may
+    start a job. Without the setting every call is refused."""
+    secret = os.getenv("CRON_SECRET")
+    sent = request.headers.get("Authorization") or ""
+    if not secret or not hmac.compare_digest(sent.encode(), f"Bearer {secret}".encode()):
+        raise HTTPException(status_code=401, detail="Not authorized.")

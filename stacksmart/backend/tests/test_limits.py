@@ -174,8 +174,8 @@ class TestRateLimit:
     def _codes(self, client, headers, times=4):
         return [client.post("/api/optimize", json=SINGLE, headers=h).status_code for h in [headers] * times]
 
-    def test_limits_each_client_separately_on_railway(self, client, monkeypatch):
-        monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "test")
+    def test_limits_each_client_separately_on_vercel(self, client, monkeypatch):
+        monkeypatch.setenv("VERCEL", "test")
         assert self._codes(client, {"X-Real-IP": "203.0.113.1"}) == [200, 200, 200, 429]
         assert self._codes(client, {"X-Real-IP": "203.0.113.2"}, 1) == [200]
         refused = client.post("/api/optimize", json=SINGLE, headers={"X-Real-IP": "203.0.113.1"})
@@ -185,13 +185,13 @@ class TestRateLimit:
         assert self._codes(client, {"X-Real-IP": "203.0.113.1"}, 1) == [200]
 
     def test_forwarded_for_cannot_dodge_the_limit(self, client, monkeypatch):
-        monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "test")
+        monkeypatch.setenv("VERCEL", "test")
         codes = [client.post("/api/optimize", json=SINGLE, headers={
             "X-Real-IP": "203.0.113.1", "X-Forwarded-For": f"198.51.100.{n}"}).status_code for n in range(4)]
         assert codes[-1] == 429
 
-    def test_address_headers_are_ignored_off_railway(self, client, monkeypatch):
-        monkeypatch.delenv("RAILWAY_ENVIRONMENT_NAME", raising=False)
+    def test_address_headers_are_ignored_off_vercel(self, client, monkeypatch):
+        monkeypatch.delenv("VERCEL", raising=False)
         codes = [client.post("/api/optimize", json=SINGLE, headers={"X-Real-IP": f"203.0.113.{n}"}).status_code
                  for n in range(4)]
         assert codes[-1] == 429
@@ -201,12 +201,12 @@ class TestRateLimit:
         ([], "unknown"), (["junk"], "unknown"), (["203.0.113.1", "198.51.100.1"], "unknown"),
     ])
     def test_client_address(self, monkeypatch, values, expected):
-        monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "test")
+        monkeypatch.setenv("VERCEL", "test")
         scope = {"type": "http", "headers": [(b"x-real-ip", v.encode()) for v in values], "client": ("10.0.0.1", 1)}
         assert limits.client_address(limits.Request(scope)) == expected
 
     def test_memory_is_bounded(self, monkeypatch):
-        monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "test")
+        monkeypatch.setenv("VERCEL", "test")
         monkeypatch.setattr(limits, "MAX_TRACKED_CLIENTS", 5)
         monkeypatch.setattr(limits, "PUBLIC_REQUESTS_PER_MINUTE", 1000)
         for n in range(50):

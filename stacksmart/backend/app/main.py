@@ -31,7 +31,7 @@ from app.models.schemas import (
 from app.services import account_service, ai_financial_planner, db, loan_service, plan_service
 from app.services import investment_planner
 from app.services import multi_loan_optimizer
-from app.middleware.auth import verify_user_token
+from app.middleware.auth import verify_scheduler, verify_user_token
 from app.middleware.limits import BodySizeLimitMiddleware, limit_public_requests
 
 # Slow outside calls on public routes get one thread each. Extra requests wait
@@ -147,11 +147,12 @@ async def health_check():
         "status": "healthy",
         "service": "stacksmart-api",
         "version": "1.0.0",
-        "environment": os.getenv("RAILWAY_ENVIRONMENT_NAME", os.getenv("ENVIRONMENT", "local")),
+        "environment": os.getenv("VERCEL_ENV", os.getenv("ENVIRONMENT", "local")),
         "dependencies": {
             "database_configured": bool(os.getenv("DATABASE_URL")),
             "auth_configured": bool(os.getenv("NEON_AUTH_BASE_URL")),
             "market_data_configured": bool(os.getenv("ALPHA_VANTAGE_API_KEY")),
+            "jobs_configured": bool(os.getenv("CRON_SECRET")),
         },
     }
 
@@ -520,3 +521,27 @@ def get_stock_of_the_day_performance(days: int = 90, user_id: str = Depends(veri
     except Exception as e:
         print(f"[ERROR] Stock of the day performance fetch failed: {str(e)}")
         raise HTTPException(status_code=500, detail="An internal error occurred.")
+
+
+# ============= Scheduled Jobs =============
+# Called by Vercel Schedules (see vercel.json). Plain functions, so each job
+# runs in a worker thread. Both are safe to call again. A failure returns 500,
+# which marks the run as failed in Vercel.
+
+@app.get("/api/jobs/morning-pick", dependencies=[Depends(verify_scheduler)], include_in_schema=False)
+def run_morning_pick() -> Dict[str, Any]:
+    from app.jobs import morning_pick_job
+
+    try:
+        pick = morning_pick_job.run()
+    except morning_pick_job.MorningPickJobError as e:
+        print(f"[ERROR] Morning pick job failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="The morning pick job failed.") from None
+    return {"ran": pick is not None}
+
+
+@app.get("/api/jobs/eod-backfill", dependencies=[Depends(verify_scheduler)], include_in_schema=False)
+def run_eod_backfill() -> Dict[str, Any]:
+    from app.jobs import eod_backfill_job
+
+    return {"picks_updated": eod_backfill_job.run()}

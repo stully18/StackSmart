@@ -22,8 +22,7 @@ and the process exits non-zero — that one is a real "the whole job can't
 proceed" failure, not a per-item one.
 
 Run daily after market close: python -m app.jobs.eod_backfill_job
-Scheduled via Railway cron (dashboard-configured; see morning_pick_job.py's
-module docstring for the DST-safe scheduling approach shared by both jobs).
+Scheduled by Vercel through /api/jobs/eod-backfill (see backend/vercel.json).
 """
 
 import sys

@@ -75,8 +75,7 @@ export default function PrivacyPage() {
             <p>StackSmart uses the following third-party services:</p>
             <ul className="list-disc pl-5 space-y-2 mt-3">
               <li><strong className="text-text-primary">Neon</strong>: sign-in, account emails and database</li>
-              <li><strong className="text-text-primary">Vercel</strong>: website hosting, and page-visit analytics if you accept them</li>
-              <li><strong className="text-text-primary">Railway</strong>: hosting for the StackSmart API</li>
+              <li><strong className="text-text-primary">Vercel</strong>: hosting for the website and API, and page-visit analytics if you accept them</li>
               <li><strong className="text-text-primary">Google</strong>: sign-in, only if you choose it</li>
               <li><strong className="text-text-primary">OpenRouter</strong>: AI investment plans, as described above</li>
               <li><strong className="text-text-primary">Formspark</strong>: delivery of written feedback notes</li>
