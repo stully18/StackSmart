@@ -8,7 +8,7 @@
 ## Running the Application
 
 ```bash
-cd net-worth-optimizer
+cd stacksmart
 ./start.sh
 ```
 

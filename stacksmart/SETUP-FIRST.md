@@ -9,7 +9,7 @@ sudo apt install python3.12-venv
 Then run the app:
 
 ```bash
-cd net-worth-optimizer
+cd stacksmart
 ./start.sh
 ```
 
