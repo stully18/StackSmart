@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import requests
 from pydantic_core import PydanticCustomError
-from pydantic import BaseModel, Field, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, Field, ConfigDict, ValidationError, field_validator, model_validator
 
 from app.models.schemas import (ETFAllocation, MonthlyActionPlan,
     PersonalizedPlanRequest, PersonalizedPlanResult, SatelliteStockIdea, SavingsRecommendation, InvestmentProjection)
@@ -63,6 +63,12 @@ class AdvisorResponse(BaseModel):
     advisor_summary: str = Field(min_length=1, max_length=400)
     proposed_allocation: list[ProposedETF] = Field(min_length=1, max_length=3)
     stock_idea: ProposedStock | None = None
+
+    @field_validator("stock_idea", mode="before")
+    @classmethod
+    def non_object_means_no_idea(cls, value: Any):
+        # The model sometimes sends a placeholder such as "null" instead of JSON null.
+        return value if isinstance(value, (dict, ProposedStock)) else None
 
     @model_validator(mode="after")
     def valid_portfolio(self):

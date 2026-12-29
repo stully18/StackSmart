@@ -139,6 +139,13 @@ def test_dollars_reconcile_to_the_cent(provider):
     assert sum(round(item.monthly_amount*100) for item in result.target_allocation) == 10001
 
 
+@pytest.mark.parametrize("placeholder", ["null", "None", "", []])
+def test_non_object_stock_idea_is_treated_as_absent(provider, placeholder):
+    provider[1](_advice(stock_idea=placeholder))
+    plan = ai.generate_ai_financial_plan(PersonalizedPlanRequest(monthly_investment_amount=500, risk_tolerance="moderate"))
+    assert plan.plan_source == "ai" and plan.satellite_stock_ideas == []
+
+
 def test_only_verified_stock_is_used_without_budget(provider, monkeypatch):
     candidate = {"ticker":"NVDA","name":"NVIDIA Corporation","sector":"Technology","as_of":"2026-11-06","supporting_context":"Dated screen selected this company."}
     monkeypatch.setattr(ai,"_verified_stock_candidate",lambda:candidate)
