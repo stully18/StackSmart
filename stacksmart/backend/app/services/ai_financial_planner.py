@@ -78,11 +78,16 @@ class AdvisorResponse(BaseModel):
 
     @model_validator(mode="after")
     def valid_portfolio(self):
+        # VTI and VOO hold mostly the same US companies, and the model sometimes
+        # picks both. Combine them into the larger one; the US stock share is unchanged.
+        us_cores = [item for item in self.proposed_allocation if item.ticker in ("VTI", "VOO")]
+        if len(us_cores) == 2 and us_cores[0].ticker != us_cores[1].ticker:
+            kept, dropped = sorted(us_cores, key=lambda item: -item.percentage)
+            kept.percentage += dropped.percentage
+            self.proposed_allocation = [item for item in self.proposed_allocation if item is not dropped]
         tickers = [item.ticker for item in self.proposed_allocation]
         if len(tickers) != len(set(tickers)):
             raise PydanticCustomError("allocation_duplicate", "Duplicate ETF")
-        if "VTI" in tickers and "VOO" in tickers:
-            raise PydanticCustomError("allocation_overlap", "Choose VTI or VOO rather than overlapping US cores")
         if abs(sum(item.percentage for item in self.proposed_allocation) - 100) > .01:
             raise PydanticCustomError("allocation_total", "ETF weights must total 100")
         return self
@@ -243,7 +248,7 @@ def _request_advice(request: PersonalizedPlanRequest, baseline: PersonalizedPlan
         json.dumps(advice.model_dump(mode="json"), allow_nan=False)
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         paths = [".".join(str(part) for part in error["loc"]) for error in exc.errors(include_input=False)] if isinstance(exc, ValidationError) else []
-        reasons = {"allocation_duplicate": "duplicate ETF holdings", "allocation_overlap": "overlapping US core ETFs", "allocation_total": "ETF weights did not total 100%"}
+        reasons = {"allocation_duplicate": "duplicate ETF holdings", "allocation_total": "ETF weights did not total 100%"}
         reason_codes = sorted({error["type"] for error in exc.errors(include_input=False) if error["type"] in reasons}) if isinstance(exc, ValidationError) else []
         safe_finish = finish if finish in ("stop", "tool_calls", "length", "error", "content_filter") else "unknown"
         logger.warning("ai_provider reference=%s category=invalid_response finish=%s fields=%s reasons=%s", reference, safe_finish, paths, reason_codes)
@@ -252,6 +257,19 @@ def _request_advice(request: PersonalizedPlanRequest, baseline: PersonalizedPlan
         raise AIPlanError(f"The AI provider returned invalid or incomplete advice{explanation}. Please try again.", 502, "invalid_response", reference) from None
     logger.info("ai_provider reference=%s model=%s elapsed=%.2f finish=%s", reference, model, time.monotonic()-started, finish)
     return advice
+
+
+def _request_valid_advice(request: PersonalizedPlanRequest, baseline: PersonalizedPlanResult,
+                          api_key: str, model: str, candidate: dict | None = None) -> AdvisorResponse:
+    """Ask once more if the answer breaks a rule. The website waits 120 seconds in total."""
+    started = time.monotonic()
+    try:
+        return _request_advice(request, baseline, api_key, model, candidate=candidate)
+    except AIPlanError as exc:
+        time_left = int(110 - (time.monotonic() - started))
+        if exc.category != "invalid_response" or time_left < 20:
+            raise
+    return _request_advice(request, baseline, api_key, model, read_timeout=min(60, time_left), candidate=candidate)
 
 
 def split_monthly_amount(amount: float, percentages: dict[str, float]) -> dict[str, float]:
@@ -386,7 +404,7 @@ def generate_ai_financial_plan(request: PersonalizedPlanRequest) -> Personalized
     if not api_key:
         raise AIPlanError("OPENROUTER_API_KEY is not configured on the backend.", 503, "configuration")
     candidate = _verified_stock_candidate() if request.risk_tolerance.value == "aggressive" else None
-    advice = _request_advice(request, baseline, api_key, DEFAULT_AI_MODEL, candidate=candidate)
+    advice = _request_valid_advice(request, baseline, api_key, DEFAULT_AI_MODEL, candidate=candidate)
     plan = baseline.model_copy(deep=True)
     plan.plan_source = "ai"
     plan.ai_model = DEFAULT_AI_MODEL

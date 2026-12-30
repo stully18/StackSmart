@@ -92,7 +92,6 @@ def test_exact_free_model_and_validated_allocation(provider, format):
 @pytest.mark.parametrize("allocation", [
     [{"ticker":"BAD", "percentage":100, "reason":"Invalid."}],
     [{"ticker":"VTI", "percentage":60,"reason":"Core."}, {"ticker":"VTI", "percentage":40,"reason":"Duplicate."}],
-    [{"ticker":"VTI", "percentage":60,"reason":"Core."}, {"ticker":"VOO", "percentage":40,"reason":"Overlap."}],
     [{"ticker":"VTI", "percentage":99,"reason":"Bad total."}],
     [{"ticker":"VTI", "percentage":float("nan"),"reason":"Nonfinite."}],
 ])
@@ -100,6 +99,27 @@ def test_invalid_etf_output_is_rejected(provider, allocation):
     provider[1](_advice(proposed_allocation=allocation))
     with pytest.raises(ai.AIPlanError, match="invalid or incomplete"):
         ai.generate_ai_financial_plan(PersonalizedPlanRequest(monthly_investment_amount=500))
+
+
+def test_overlapping_us_funds_are_combined(provider):
+    provider[1](_advice(proposed_allocation=[{"ticker":"VTI","percentage":20,"reason":"Broad US."},
+        {"ticker":"VOO","percentage":50,"reason":"US core."}, {"ticker":"BND","percentage":30,"reason":"Stability."}]))
+    result = ai.generate_ai_financial_plan(PersonalizedPlanRequest(monthly_investment_amount=500))
+    assert {item.ticker: item.percentage for item in result.target_allocation} == {"VOO": 70, "BND": 30}
+    assert len(provider[0]) == 1
+
+
+def test_invalid_advice_is_requested_once_more(provider, monkeypatch):
+    bad = _advice(proposed_allocation=[{"ticker":"VTI","percentage":99,"reason":"Bad total."}])
+    answers = [bad, _advice()]
+    calls = []
+    def post(*args, **kwargs):
+        calls.append(kwargs)
+        message = {"content": json.dumps(answers[len(calls) - 1])}
+        return SimpleNamespace(ok=True, status_code=200, json=lambda: {"choices": [{"finish_reason": "stop", "message": message}]})
+    monkeypatch.setattr(ai.requests, "post", post)
+    result = ai.generate_ai_financial_plan(PersonalizedPlanRequest(monthly_investment_amount=500))
+    assert len(calls) == 2 and result.plan_source == "ai"
 
 
 def test_short_horizon_constraints_are_enforced(provider):
