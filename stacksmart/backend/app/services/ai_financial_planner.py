@@ -66,8 +66,14 @@ class AdvisorResponse(BaseModel):
 
     @field_validator("stock_idea", mode="before")
     @classmethod
-    def non_object_means_no_idea(cls, value: Any):
-        # The model sometimes sends a placeholder such as "null" instead of JSON null.
+    def read_text_stock_idea(cls, value: Any):
+        # The model sends this optional object as text: "None" when there is no
+        # idea, or the object itself encoded as a JSON string.
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return None
         return value if isinstance(value, (dict, ProposedStock)) else None
 
     @model_validator(mode="after")

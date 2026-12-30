@@ -146,6 +146,19 @@ def test_non_object_stock_idea_is_treated_as_absent(provider, placeholder):
     assert plan.plan_source == "ai" and plan.satellite_stock_ideas == []
 
 
+@pytest.mark.parametrize("ticker,accepted", [("NVDA", True), ("AMD", False)])
+def test_stock_idea_sent_as_json_text_is_read_and_still_verified(provider, monkeypatch, ticker, accepted):
+    candidate = {"ticker":"NVDA","name":"NVIDIA Corporation","sector":"Technology","as_of":"2026-11-06","supporting_context":"Dated screen selected this company."}
+    monkeypatch.setattr(ai,"_verified_stock_candidate",lambda:candidate)
+    provider[1](_advice(stock_idea=json.dumps({"ticker":ticker,"reason":"Research idea.","risk_note":"Single-stock risk."})))
+    request = PersonalizedPlanRequest(monthly_investment_amount=500, risk_tolerance="aggressive")
+    if accepted:
+        assert [idea.ticker for idea in ai.generate_ai_financial_plan(request).satellite_stock_ideas] == ["NVDA"]
+    else:
+        with pytest.raises(ai.AIPlanError):
+            ai.generate_ai_financial_plan(request)
+
+
 def test_only_verified_stock_is_used_without_budget(provider, monkeypatch):
     candidate = {"ticker":"NVDA","name":"NVIDIA Corporation","sector":"Technology","as_of":"2026-11-06","supporting_context":"Dated screen selected this company."}
     monkeypatch.setattr(ai,"_verified_stock_candidate",lambda:candidate)
