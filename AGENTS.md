@@ -31,7 +31,7 @@
 - `stacksmart/backend/app/models`: API request and response schemas.
 - `stacksmart/backend/app/jobs`: standalone Stock of the Day and market-data jobs.
 - `stacksmart/backend/app/config/stock_watchlist.py`: Stock of the Day candidate universe.
-- `stacksmart/backend/migrations/neon`: manually applied Neon SQL migrations. The older files beside this folder are Supabase history; do not run them.
+- `stacksmart/backend/migrations/neon`: manually applied Neon SQL migrations.
 - `stacksmart/backend/tests` and `stacksmart/frontend`: backend and frontend tests.
 - `docs` and `stacksmart/docs`: setup, schema, and integration notes.
 

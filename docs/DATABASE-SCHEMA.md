@@ -1,6 +1,6 @@
 # Database Schema
 
-StackSmart uses Neon Postgres, with sign-in handled by Neon Auth. The SQL in `stacksmart/backend/migrations/neon/` is the source of truth. The numbered files directly under `stacksmart/backend/migrations/` belong to the old Supabase database and are kept as history.
+StackSmart uses Neon Postgres, with sign-in handled by Neon Auth. The SQL in `stacksmart/backend/migrations/neon/` is the source of truth.
 
 ## Applying it
 
